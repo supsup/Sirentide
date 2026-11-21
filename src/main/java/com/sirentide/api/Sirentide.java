@@ -1054,15 +1054,30 @@ public final class Sirentide {
             return null;
         }
         java.util.List<String> dropped = com.sirentide.layout.PieLayout.droppedOutsideLabels(pie);
-        if (dropped.isEmpty()) {
+        java.util.List<String> unfit = com.sirentide.layout.PieLayout.mathLabelsThatDoNotFit(pie, math);
+        if (dropped.isEmpty() && unfit.isEmpty()) {
             return null;
         }
-        boolean one = dropped.size() == 1;
-        return new Diagnostics(Outcome.OK, STAGE_EMIT,
-            "Rendered, but " + dropped.size() + " thin-slice label" + (one ? "" : "s")
+        String msg = "";
+        String detail = "";
+        if (!dropped.isEmpty()) {
+            boolean one = dropped.size() == 1;
+            msg = "Rendered, but " + dropped.size() + " thin-slice label" + (one ? "" : "s")
                 + " had no room outside the pie and " + (one ? "was" : "were") + " dropped ("
-                + String.join(", ", dropped) + "). Use `pie legend` to show every label in a side key.",
-            -1, "pie outside-label drop: " + String.join("; ", dropped));
+                + String.join(", ", dropped) + "). Use `pie legend` to show every label in a side key.";
+            detail = "pie outside-label drop: " + String.join("; ", dropped);
+        }
+        if (!unfit.isEmpty()) {
+            boolean one = unfit.size() == 1;
+            String sentence = unfit.size() + " math label" + (one ? "" : "s")
+                + " did not fit inside " + (one ? "its" : "their") + " slice and "
+                + (one ? "was" : "were") + " baked as the plain label (" + String.join(", ", unfit)
+                + "). Use a shorter formula or `pie legend`.";
+            msg = msg.isEmpty() ? "Rendered, but " + sentence : msg + " Also, " + sentence;
+            String d = "pie math-label fallback: " + String.join("; ", unfit);
+            detail = detail.isEmpty() ? d : detail + "; " + d;
+        }
+        return new Diagnostics(Outcome.OK, STAGE_EMIT, msg, -1, detail);
     }
 
     private static Diagnostics xyLabelCaveat(com.sirentide.ir.XyChart chart,

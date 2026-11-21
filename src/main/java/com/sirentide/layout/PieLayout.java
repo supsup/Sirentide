@@ -139,8 +139,17 @@ public final class PieLayout {
                 double ly = cy + LABEL_RADIUS * Math.sin(mid);
                 if (math != null && MathLabel.hasMath(rawLabel)) {
                     MathLabel.Measured mm = MathLabel.measure(rawLabel, LABEL_SIZE, FONT, math);
-                    MathLabel.emit(mm, lx - mm.width() / 2, ly + LABEL_SIZE * 0.35,
-                        Colors.contrastFill(fill), LABEL_SIZE, FONT, sg);
+                    double mathBaseline = ly + LABEL_SIZE * 0.35;
+                    if (mathFits(mm, lx, mathBaseline)) {
+                        MathLabel.emit(mm, lx - mm.width() / 2, mathBaseline,
+                            Colors.contrastFill(fill), LABEL_SIZE, FONT, sg);
+                    } else {
+                        // Plan 262a35f4: the composite would leave the canvas (or exceed the room a
+                        // plain inside label gets) — fall back to the plain label, ellipsized as
+                        // today. {@link #mathLabelsThatDoNotFit} REPLAYS this decision (same
+                        // {@link #mathFits}) so renderWithDiagnostics can name the label.
+                        placeLabel(sg, label, lx, ly, Colors.contrastFill(fill));
+                    }
                 } else {
                     placeLabel(sg, label, lx, ly, Colors.contrastFill(fill));
                 }
@@ -158,6 +167,19 @@ public final class PieLayout {
         }
         spreadOutside(shapes, outside, textColor);
         return new LaidOut(SIZE, SIZE, shapes);
+    }
+
+    /// Plan 262a35f4: does a measured inside math label, centred on `lx` with its baseline at
+    /// `baseline`, fit? BOTH bounds must hold: it is no wider than the room a plain inside label gets
+    /// ({@link #MAX_INSIDE_LABEL}, so math is never given more room than text), AND its whole box
+    /// (x from `lx - width/2`, y from `baseline - ascent` to `baseline + descent`) lies inside the
+    /// 0..SIZE canvas. A label that fits is emitted exactly as before.
+    private static boolean mathFits(MathLabel.Measured mm, double lx, double baseline) {
+        double left = lx - mm.width() / 2;
+        double right = lx + mm.width() / 2;
+        return mm.width() <= MAX_INSIDE_LABEL
+            && left >= 0 && right <= SIZE
+            && baseline - mm.ascent() >= 0 && baseline + mm.descent() <= SIZE;
     }
 
     /// A deferred outside label: the rim point the leader starts at, the leader-end anchor (whose y
@@ -257,6 +279,45 @@ public final class PieLayout {
             }
         }
         return dropped;
+    }
+
+    /// The ORIGINAL labels of comfortable slices whose inside math label does not fit
+    /// ({@link #mathFits}) and therefore bakes as the plain label (plan 262a35f4). Replays the same
+    /// per-slice geometry as {@link #layout(Pie, MathFragmentRenderer)} (12 o'clock start, clockwise,
+    /// comfortable = {@link #THIN_SLICE} or wider, anchor at {@link #LABEL_RADIUS}), measures with the
+    /// same {@link MathLabel#measure} and decides with the SAME {@link #mathFits}, so it cannot
+    /// disagree with the layout. Empty for a null renderer, in legend mode, and when nothing falls back.
+    public static List<String> mathLabelsThatDoNotFit(Pie pie, MathFragmentRenderer math) {
+        List<String> out = new ArrayList<>();
+        if (math == null || pie.legend()) {
+            return out;
+        }
+        double total = pie.positiveTotal();
+        if (!(total > 0) || !Double.isFinite(total)) {
+            return out;
+        }
+        double cx = SIZE / 2;
+        double cy = SIZE / 2;
+        double angle = -Math.PI / 2;
+        for (Slice s : pie.slices()) {
+            double value = s.value();
+            if (value <= 0) {
+                continue;
+            }
+            double sweep = (value / total) * 2 * Math.PI;
+            double mid = angle + sweep / 2;
+            angle += sweep;
+            if (sweep < THIN_SLICE || !MathLabel.hasMath(s.label())) {
+                continue;
+            }
+            double lx = cx + LABEL_RADIUS * Math.cos(mid);
+            double ly = cy + LABEL_RADIUS * Math.sin(mid);
+            MathLabel.Measured mm = MathLabel.measure(s.label(), LABEL_SIZE, FONT, math);
+            if (!mathFits(mm, lx, ly + LABEL_SIZE * 0.35)) {
+                out.add(s.label());
+            }
+        }
+        return out;
     }
 
     /// Emit a CENTERED inside label as glyph paths — centred on the point (contrast-filled).
