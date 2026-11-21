@@ -14,22 +14,20 @@ added here as they land. Source-checkout jars now identify as 0.6.0 so they
 cannot be mistaken for the published 0.5.0 artifacts. Each entry carries the date its text was first
 committed (dates added 2026-10-13 from the file's history); the entries are not in date order.
 
-- *2026-11-21.* **A flowchart edge label pushed off another edge's label or arrowhead stays beside
-  its own edge (plan 8657189c).** Before, the only way out of such a collision was the
-  convergent-label fan-down: the label stepped down 15 px at a time to the first clear slot,
-  which could lie under the node its edge enters. In the lane-live-acceptance flowchart the
-  `stop or removal unknown` label sat about 105 px down, under `cancel-unconfirmed`, because its
-  natural place touched the `stop and removal confirmed` label. Now such a label tries offsets
-  5 px apart, up to 60 px up or down and 140 px sideways along its own text line (far enough to
-  cross to the other side of its own line), nearest first, and takes the first that stays in the
-  canvas, comes within 10 px of its own edge's drawn line, is not past the side of the target
-  node the edge enters, is clear of every other label, node and arrowhead, and whose plate no
-  other edge's line or arrowhead reaches (a label on another edge's line reads as that edge's).
-  That label now sits 20 px below its natural place, over its own line, between
-  `stop and removal confirmed` and its target. If no offset qualifies, the label fans down as
-  before. Labels converging on one target, and a label on its own arrowhead, still fan down
-  exactly as before, and a label that collides with nothing does not move; no golden or showcase
-  diagram changes.
+- *2026-11-21.* **A flowchart edge label left away from its edge is moved back beside it (plan
+  8657189c).** Labels are still placed exactly as before, convergent-label fan-down included. A
+  new pass then looks only at labels on straight forward edges (top-down or left-right, one layer
+  apart) that placement left detached: past the side of the target node the edge enters, or more
+  than 10 px from their own edge's drawn line (a dotted edge's dashes). Such a label moves to the
+  nearest place, on a 5 px grid up to 60 px up or down and 140 px sideways, that is in the canvas,
+  within 10 px of its own drawn line, not past that side of its target, clear of every other
+  label (with the plate's 2 px), node and arrowhead, reached by no other edge's line, and strictly
+  nearer its own line than any other edge's line with none between. With no such place it stays
+  where it was. In the lane-live-acceptance flowchart `stop or removal unknown` moves from under
+  `cancel-unconfirmed` to over its own line between `stop and removal confirmed` and its target.
+  Back-edge and long-edge labels, math labels, and labels of convergent fans (a target with more
+  than one label) are never moved, so convergent fans are unchanged; a canvas that had grown only
+  for a moved label shrinks back. No golden or showcase diagram changes.
 - *2026-10-24.* **Short-math diamond baseline regression coverage.** Separate TD and LR tests
   require a truthful filled math fragment to remain inside the actual emitted diamond when growth
   changes its baseline. The fixtures pin guard acceptance and the initially short box, retain the

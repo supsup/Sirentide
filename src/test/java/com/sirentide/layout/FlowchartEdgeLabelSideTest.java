@@ -34,8 +34,14 @@ import org.w3c.dom.NodeList;
 /// `stop or removal unknown` (edge X to CU) collides at its natural place with the padded ink box
 /// of the earlier label `stop and removal confirmed` (edge X to CA). The de-collider's only escape
 /// was the same-target fan-down, whose first clear slot is under node CU (105 px down), so the
-/// label read as a caption under a box. The fix keeps the fan-down for labels converging on one
-/// target and gives a collision with another edge's label or an arrowhead a near-side escape.
+/// label read as a caption under a box.
+///
+/// The fix (slice 3) is a post-pass: every label is first placed exactly as main places it; then a
+/// label on a straight span-1 forward edge (TD or LR) that main left DETACHED (past its target's
+/// near edge, or more than BESIDE from its own drawn line) moves to the nearest place beside its
+/// own line that no other label, node, arrowhead or other edge's line reaches and where it is
+/// nearer its own line than any other. Back-edges, long edges and convergent fans (a target with
+/// more than one label) keep main's placement.
 ///
 /// Every measurement here is read from the EMITTED SVG: a label is the glyph `<path>` in its edge's
 /// `<g>` (not the plate, not the triangle arrowhead), the drawn path is that group's `<line>`s plus
@@ -55,6 +61,15 @@ class FlowchartEdgeLabelSideTest {
     private static final String REPRO = "/flowchart-diamond-lane-live.mmd";
     private static final String CA_LINE = "  X -->|stop and removal confirmed| CA[cancelled]\n";
     private static final String CU_NODE = "cancel-unconfirmedcontainerandch";
+    /// The skeptic's seeded random chart r0339_4, verbatim.
+    private static final String R0339_4 = "flowchart TD\nN0[success retry commit]\nN1[again]\nN2[done again]\n"
+        + "N3[retry]\nN4[again]\nN5[halt later]\nN6[verify no later]\nN7[rollback]\nN8[retry yes unknown]\n"
+        + "N9[done timeout]\nN10[commit pending]\nN2 -->|continue error| N9\nN8 -.->|go| N2\n"
+        + "N0 ---|commit exit now error| N1\nN2 ==> N4\nN10 ==> N1\nN3 ==>|yes| N5\n"
+        + "N6 -.->|error pass again| N2\nN5 -.->|error done| N7\nN9 -->|abort timeout no error| N5\n"
+        + "N5 -.->|later yes halt| N3\nN1 ==>|yes fail commit now| N10\n"
+        + "N3 ==>|again yes timeout timeout| N2\nN2 -.->|stop fail rollback| N1\nN3 --> N4\nN4 --- N7\n"
+        + "N8 -.->|exit check later again| N1\nN6 -->|go stop timeout pass| N3\n";
     /// A label plate's padding around its ink box (LabelPlate.PAD), px.
     private static final double PAD = 2;
     private static final Pattern NUM = Pattern.compile("-?[0-9]+(?:\\.[0-9]+)?");
@@ -67,7 +82,8 @@ class FlowchartEdgeLabelSideTest {
     private record EdgeGeom(List<double[]> labels, List<String> labelDs, List<double[]> segments,
                             double[] tip) {}
 
-    private record Geom(Map<String, EdgeGeom> edges, Map<String, double[]> nodes) {}
+    private record Geom(Map<String, EdgeGeom> edges, Map<String, double[]> nodes, double width,
+                        double height) {}
 
     // ---- the reproduction (red at 5c4e1797) --------------------------------------------------
 
@@ -116,50 +132,6 @@ class FlowchartEdgeLabelSideTest {
         assertEquals("", String.join("\n", found));
     }
 
-    /// Slice 2: the only clear place is over or across the label's OWN line. `S` fans out to l, m
-    /// and r; the label of S to m collides with the earlier S to r label, so it escapes. Its natural
-    /// side (right of its vertical line, natural box [123.32, 75.44, 175.06, 82.6], the
-    /// de-collider's input) is crossed everywhere within reach by S to r's line or taken by that
-    /// label, and the band above node m is the only room on the near side. The label must leave its
-    /// natural side (its box reaches its own line or lies beyond it), stay beside its own line,
-    /// cross no other edge's line, and not go past m's top. At slice 1 it moved 10 px up, still
-    /// wholly on its natural side, onto S to r's line ([123.32, 65.44, 175.06, 72.60]).
-    @Test
-    void aLabelWhoseOwnSideIsTakenMovesOverItsOwnLine() throws Exception {
-        String dsl = "flowchart TD\nS[a wide source node here]\nL[l]\nM[m]\nR[r]\nS --> L\n"
-            + "S -->|right branch label| R\nS -->|middle label| M\n";
-        Geom g = geom(Sirentide.render(dsl));
-        EdgeGeom sm = g.edges().get("S-M");
-        assertNotNull(sm, "edge S-M is baked");
-        assertEquals(1, sm.labels().size(), "S-M has one label glyph run");
-        double[] own = sm.segments().get(0);
-        assertEquals(own[0], own[2], "fixture check: S-M's line is vertical");
-        double[] natural = {123.32, 75.44, 175.06, 82.6};
-        assertTrue(natural[0] > own[0], "fixture check: the natural box is wholly right of S-M's line");
-        double[] box = sm.labels().get(0);
-        double[] m = nodeAt(g, sm.tip());
-        assertNotNull(m, "fixture check: node m holds S-M's arrowhead tip");
-        List<String> found = new ArrayList<>();
-        if (box[0] > own[0]) {
-            found.add("S-M label " + str(box) + " is still wholly on its natural side of its line x="
-                + f(own[0]));
-        }
-        double d = maxNormDistance(box, sm.segments());
-        if (d > BESIDE) {
-            found.add("S-M label " + str(box) + " is " + f(d) + " px from its own edge");
-        }
-        if (box[1] > m[1]) {
-            found.add("S-M label " + str(box) + " is beyond m's top " + f(m[1]));
-        }
-        for (var n : g.nodes().entrySet()) {
-            if (overlaps(box, n.getValue())) {
-                found.add("S-M label overlaps node " + n.getKey() + " " + str(n.getValue()));
-            }
-        }
-        found.addAll(otherLinesCrossed(g, "S-M", box));
-        assertEquals("", String.join("\n", found));
-    }
-
     /// The plan's general property over the whole reproduction: EVERY labelled edge's label is
     /// beside its own drawn path and not beyond its target's near edge (TD: box top not below the
     /// target's top; the target is the node whose box holds the arrowhead tip). At 5c4e1797 this
@@ -172,37 +144,110 @@ class FlowchartEdgeLabelSideTest {
         assertEquals("", String.join("\n", found));
     }
 
-    /// A second shape of the defect: one source fanning out to five targets with labelled edges,
-    /// where neighbouring edges' labels (different targets) collide. At 5c4e1797 three of them
-    /// (S-B, S-D, S-E) are fanned down under their own targets (b, d, e) and the canvas grows from
-    /// 168 to 202.12. With the near-side escape S-B and S-E sit beside their own lines, on the near
-    /// side, crossing no other edge's line. S-D has no qualifying place (every spot within reach of
-    /// its line is crossed by S-E's line or taken by S-C's label), so it keeps today's fan-down, at
-    /// main's box exactly (rule 3 of the owner's fix shape: no candidate, today's behaviour).
+    /// A fan of five (one source, five targets, five labels, no target shared): at 5c4e1797 S-B, S-D
+    /// and S-E are fanned down under their own targets (b, d, e) and the canvas grows from 168 to
+    /// 202.12. The post-pass moves S-B and S-E beside their own lines (every reattachment property
+    /// holds). S-D has no qualifying place (S-E's line and S-C's label take every spot within reach of
+    /// its line), so main's box stands.
     @Test
-    void aLabelledFanOutEscapesWhereItCanAndKeepsTheFanDownWhereItCannot() throws Exception {
+    void aFanOfFiveReattachesTheLabelsItCanAndLeavesTheRestAtMainsPlace() throws Exception {
         String fanOut = "flowchart TD\nS[source] -->|alpha label here| A[a]\nS -->|beta label here| B[b]\n"
             + "S -->|gamma label here| C[c]\nS -->|delta label here| D[d]\nS -->|epsilon label here| E[e]\n";
-        String svg = Sirentide.render(fanOut);
-        Geom g = geom(svg);
+        Geom g = geom(Sirentide.render(fanOut));
         List<String> found = new ArrayList<>();
-        for (String id : new String[] {"S-B", "S-E"}) {
-            EdgeGeom e = g.edges().get(id);
-            assertNotNull(e, id + " is baked");
-            double[] box = e.labels().get(0);
-            double d = maxNormDistance(box, e.segments());
-            if (d > BESIDE) {
-                found.add(id + " label " + str(box) + " is " + f(d) + " px from its edge");
-            }
-            double[] target = nodeAt(g, e.tip());
-            assertNotNull(target, id + ": a node holds the arrowhead tip");
-            if (box[1] > target[1]) {
-                found.add(id + " label " + str(box) + " is beyond its target's top " + f(target[1]));
-            }
-            found.addAll(otherLinesCrossed(g, id, box));
-        }
+        found.addAll(reattached(g, "S-B", new double[] {91.56, 152.67, 152.86, 159.83}, false));
+        found.addAll(reattached(g, "S-E", new double[] {262.6, 168.86, 336.37, 178.12}, false));
         found.addAll(diffAgainstMain(fanOut, new String[] {
             "S-D 227.17 152.67 291.22 159.83 a7af00d1b93da9711221e18cc0a05d7bbcf16330a1686c689b4ac0a2227159b5"}));
+        assertEquals("", String.join("\n", found));
+    }
+
+    /// The skeptic's r0339_4 (2,400-chart random check of the slice-2 trigger): there an escaped
+    /// label took a later same-target label's fan-down column, and N8-N1's ink came to overlap
+    /// N5-N3's. No two edge labels may come within a plate's padding of each other (main has none).
+    @Test
+    void r0339HasNoTwoEdgeLabelsWithinAPlateOfEachOther() throws Exception {
+        Geom g = geom(Sirentide.render(R0339_4));
+        List<String> found = new ArrayList<>();
+        List<String> ids = new ArrayList<>(g.edges().keySet());
+        int labels = 0;
+        for (int i = 0; i < ids.size(); i++) {
+            for (double[] a : g.edges().get(ids.get(i)).labels()) {
+                labels++;
+                for (int j = i + 1; j < ids.size(); j++) {
+                    for (double[] b : g.edges().get(ids.get(j)).labels()) {
+                        if (overlaps(new double[] {a[0] - PAD, a[1] - PAD, a[2] + PAD, a[3] + PAD}, b)) {
+                            found.add(ids.get(i) + " " + str(a) + " and " + ids.get(j) + " " + str(b));
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(13, labels, "r0339_4 has thirteen edge labels (non-vacuous)");
+        assertEquals("", String.join("\n", found));
+    }
+
+    /// An LR forward edge (seeded random chart r0081_13): main fans `rollback timeout` (N0 to N1)
+    /// down 60 px past its own line; it is reattached beside it, not past N1's left side.
+    @Test
+    void anLrForwardLabelIsReattachedBesideItsLine() throws Exception {
+        String dsl = "flowchart LR\nN0[success yes now]\nN1[timeout]\nN2[yes abort fail]\nN3[retry]\n"
+            + "N1 ---|check| N3\nN0 -->|rollback timeout| N1\n";
+        assertEquals("", String.join("\n",
+            reattached(geom(Sirentide.render(dsl)), "N0-N1", new double[] {158.27, 105.17, 227.95, 112.33}, true)));
+    }
+
+    /// A dotted edge (seeded random chart r0002_11, LR): "beside" is measured to the DASHES as drawn
+    /// (each dash is its own `<line>`), not to the segment they lie on.
+    @Test
+    void aDottedEdgesLabelIsReattachedBesideItsDashes() throws Exception {
+        String dsl = "flowchart LR\nN0[unknown commit]\nN1[again abort go]\nN2[continue no]\n"
+            + "N3[commit resume halt]\nN4[unknown]\nN1 -.->|rollback later| N2\nN3 ==> N1\nN1 --> N3\n";
+        Geom g = geom(Sirentide.render(dsl));
+        EdgeGeom e = g.edges().get("N1-N2");
+        assertNotNull(e, "edge N1-N2 is baked");
+        assertTrue(lines(e).size() > 2, "fixture check: N1-N2 is drawn as dashes");
+        assertEquals("", String.join("\n",
+            reattached(g, "N1-N2", new double[] {173.36, 138.33, 229.07, 145.49}, true)));
+    }
+
+    /// A label at the canvas edge (seeded random chart r0148_11, TD, dotted): `now timeout abort
+    /// error` (N4 to N3) sits against the left margin; reattached, it stays inside the canvas margin.
+    @Test
+    void aLabelAtTheCanvasEdgeIsReattachedInsideTheCanvas() throws Exception {
+        String dsl = "flowchart TD\nN0[continue done]\nN1[unknown later check]\nN2[resume]\n"
+            + "N3[verify no unknown]\nN4[continue later stop]\nN5[continue yes]\nN6[resume go]\n"
+            + "N6 -->|exit success| N0\nN5 -->|resume pending| N4\nN5 -.->|yes fail halt| N2\n"
+            + "N1 -->|timeout done fail| N4\nN3 -.->|retry no resume| N4\nN4 ---|stop pass| N1\n"
+            + "N4 -->|timeout no| N6\nN4 -.->|now timeout abort error| N3\n";
+        Geom g = geom(Sirentide.render(dsl));
+        List<String> found = new ArrayList<>(reattached(g, "N4-N3", new double[] {2.32, 234.5, 103.81, 241.66}, false));
+        double[] box = g.edges().get("N4-N3").labels().get(0);
+        if (box[0] < PAD - 0.01) {
+            found.add("N4-N3 label " + str(box) + " crosses the 2 px canvas margin");
+        }
+        assertEquals("", String.join("\n", found));
+    }
+
+    /// A back-edge and a long edge keep main's placement (a named limit: "beyond the near edge" is
+    /// defined only for straight forward edges, so the post-pass leaves these alone). The back-edge
+    /// C to B is fanned down 15 px beside its lane; the long edge N0 to N1 of seeded random chart
+    /// r0035_11 is fanned down from its first segment. At d314eef both moved.
+    @Test
+    void backEdgeAndLongEdgeLabelsKeepMainsPlace() throws Exception {
+        String back = "flowchart TD\nA[a] --> B[b]\nB --> C[c]\nC --> D[d]\nD -->|from d to a label| A\n"
+            + "C -->|from c to b label| B\n";
+        String longEdge = "flowchart TD\nN0[yes abort]\nN1[halt]\nN2[retry stop]\nN3[success]\n"
+            + "N0 ---|resume check pass| N3\nN1 -->|stop pass continue| N3\nN3 -.-> N1\n"
+            + "N3 -->|timeout later unknown rollback| N0\nN2 -->|maybe unknown| N3\n"
+            + "N0 -->|pending error check| N1\n";
+        EdgeGeom le = geom(Sirentide.render(longEdge)).edges().get("N0-N1");
+        assertNotNull(le, "edge N0-N1 is baked");
+        assertTrue(lines(le).size() >= 2, "fixture check: N0 to N1 is a long (polyline) edge");
+        List<String> found = new ArrayList<>(diffAgainstMain(back, new String[] {
+            "C-B 109.18 179.37 176.99 186.6 b8f20060b4a31d47dfc80bc598f79ba1f7bca0252c7224fbd2a63be15a64b2ea"}));
+        found.addAll(diffAgainstMain(longEdge, new String[] {
+            "N0-N1 68.67 164.44 153.66 173.85 c3293f9e26406c6fd4d76bfffafd98f64fe5c9e26e48448f78dd0ac20486353c"}));
         assertEquals("", String.join("\n", found));
     }
 
@@ -234,8 +279,9 @@ class FlowchartEdgeLabelSideTest {
     // ---- controls (green at 5c4e1797 and at the fix) ------------------------------------------
 
     /// Same-target stacking is unchanged: the convergent cases of plan ea20153b (sirentide 514 and
-    /// 523, FlowchartConvergentLabelGuardTest's inputs) give exactly main's label positions. Each
-    /// row is edge id, main's ink box, and the SHA-256 of main's label `d`.
+    /// 523, FlowchartConvergentLabelGuardTest's inputs) and the skeptic's LR three-fan (at d314eef
+    /// B-X and C-X moved) give exactly main's label positions. Each row is edge id, main's ink box,
+    /// and the SHA-256 of main's label `d`.
     @Test
     void sameTargetStackingGivesExactlyMainsLabelPositions() throws Exception {
         Map<String, String[]> cases = new LinkedHashMap<>();
@@ -248,6 +294,10 @@ class FlowchartEdgeLabelSideTest {
         cases.put("flowchart LR\nA[a] -->|resume| X[x]\nB[b] -->|exit| X\n", new String[] {
             "A-X 93.13 92.35 123.79 97.34 4fe52444eb288dfbc44b72b67b36487054d91bce8d67a3410a3b8acd84d46b9b",
             "B-X 93.18 107.54 108.24 114.37 d74a6e78be40fc8865cfb1ec182673cfcaf318da157d0f2c9a692a2424b18f85"});
+        cases.put("flowchart LR\nA[a] -->|resume| X[x]\nB[b] -->|exit| X\nC[c] -->|retry| X\n", new String[] {
+            "A-X 94.29 77.12 124.95 82.11 971725c02104c9c0f123642e6d623f00c926c2de9aa3484ac76f11bcf1f15185",
+            "B-X 92.34 120.77 107.4 127.6 d8b66688ee44c9a14a9ed48e25a9c2d84376a56b5f8fce8632b01a6c5c332a53",
+            "C-X 94.29 142.4 114.32 150.85 cac113427d8a9e92ac858d572df923f64344a0f546d08e1e82de7abc50fc33d0"});
         cases.put("flowchart TD\nOpen[Open] --> Review[Review]\nReview -->|approved| Merged[Merged]\n"
             + "Rework[Rework] -->|reinstated| Merged\n", new String[] {
             "Review-Merged 93.19 159.82 131.88 169.08 9199e8033b481573d6181c845eba363fa6e1e70071bf2796111331fd54c152a3",
@@ -326,6 +376,101 @@ class FlowchartEdgeLabelSideTest {
         return sb.toString();
     }
 
+    /// Every property a label the post-pass moved must have (an empty list when it has them all):
+    /// it moved away from main's box `mainBox`, which was detached (more than BESIDE from the edge's
+    /// drawn lines, or past the target's near edge); it is within BESIDE of its own drawn lines
+    /// (each `<line>`: a dotted edge's dashes); not past its target's near edge (TD: its top is not
+    /// below the target's top; LR, `lr`: its left is not right of the target's left); strictly nearer
+    /// its own drawn lines than any other edge's segment (Euclidean and max-norm); no other edge's
+    /// line reaches its plate; it overlaps no node and comes within PAD of no other label; inside
+    /// the canvas.
+    private static List<String> reattached(Geom g, String id, double[] mainBox, boolean lr) {
+        List<String> found = new ArrayList<>();
+        EdgeGeom e = g.edges().get(id);
+        if (e == null || e.labels().size() != 1) {
+            found.add(id + ": expected one label");
+            return found;
+        }
+        double[] box = e.labels().get(0);
+        List<double[]> own = lines(e);
+        double[] target = nodeAt(g, e.tip());
+        if (target == null) {
+            found.add(id + ": no node holds the arrowhead tip");
+            return found;
+        }
+        boolean mainPast = lr ? mainBox[0] > target[0] : mainBox[1] > target[1];
+        if (!mainPast && maxNormDistance(mainBox, own) <= BESIDE) {
+            found.add(id + ": fixture check: main's box " + str(mainBox) + " was not detached");
+        }
+        if (Math.abs(box[0] - mainBox[0]) < 0.005 && Math.abs(box[1] - mainBox[1]) < 0.005) {
+            found.add(id + " label " + str(box) + " did not move from main's box");
+        }
+        double ownMax = maxNormDistance(box, own);
+        double ownL2 = distance(box, own, false);
+        if (ownMax > BESIDE) {
+            found.add(id + " label " + str(box) + " is " + f(ownMax) + " px from its own drawn line");
+        }
+        if (lr ? box[0] > target[0] : box[1] > target[1]) {
+            found.add(id + " label " + str(box) + " is past its target's near edge " + str(target));
+        }
+        for (var o : g.edges().entrySet()) {
+            if (o.getKey().equals(id)) {
+                continue;
+            }
+            for (double[] s : o.getValue().segments()) {
+                List<double[]> one = List.of(s);
+                if (distance(box, one, false) <= ownL2 || maxNormDistance(box, one) <= ownMax) {
+                    found.add(id + " label " + str(box) + " is not nearer its own line than edge "
+                        + o.getKey() + "'s segment " + str(s));
+                    break;
+                }
+            }
+            for (double[] b : o.getValue().labels()) {
+                if (overlaps(new double[] {box[0] - PAD, box[1] - PAD, box[2] + PAD, box[3] + PAD}, b)) {
+                    found.add(id + " label " + str(box) + " comes within PAD of " + o.getKey() + "'s label");
+                }
+            }
+        }
+        found.addAll(otherLinesCrossed(g, id, box));
+        for (var n : g.nodes().entrySet()) {
+            if (overlaps(box, n.getValue())) {
+                found.add(id + " label " + str(box) + " overlaps node " + n.getKey());
+            }
+        }
+        if (box[0] < 0 || box[1] < 0 || box[2] > g.width() || box[3] > g.height()) {
+            found.add(id + " label " + str(box) + " leaves the canvas " + f(g.width()) + "x" + f(g.height()));
+        }
+        return found;
+    }
+
+    /// The edge's drawn `<line>`s (stroke width > 0), without its arrowhead.
+    private static List<double[]> lines(EdgeGeom e) {
+        List<double[]> out = new ArrayList<>();
+        for (double[] s : e.segments()) {
+            if (s[4] > 0) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
+    /// The Euclidean (or, `maxNorm`, max-norm) distance from `box` to the nearest of `segments`,
+    /// sampled at 4000 points per segment (0 when a sample lies inside the box).
+    private static double distance(double[] box, List<double[]> segments, boolean maxNorm) {
+        double best = Double.POSITIVE_INFINITY;
+        for (double[] s : segments) {
+            for (int i = 0; i <= 4000; i++) {
+                double t = i / 4000.0;
+                double x = s[0] + (s[2] - s[0]) * t;
+                double y = s[1] + (s[3] - s[1]) * t;
+                double dx = Math.max(0, Math.max(box[0] - x, x - box[2]));
+                double dy = Math.max(0, Math.max(box[1] - y, y - box[3]));
+                best = Math.min(best, maxNorm ? Math.max(dx, dy) : Math.hypot(dx, dy));
+            }
+        }
+        return best;
+    }
+
     /// The max-norm distance from `box` to the nearest of `segments`, sampled at 4000 points per
     /// segment (0 when a sample lies inside the box).
     private static double maxNormDistance(double[] box, List<double[]> segments) {
@@ -368,13 +513,6 @@ class FlowchartEdgeLabelSideTest {
             }
         }
         return found;
-    }
-
-    /// Which side of segment `s` the centre of `box` lies on (the sign of the cross product).
-    private static double side(double[] s, double[] box) {
-        double cx = (box[0] + box[2]) / 2;
-        double cy = (box[1] + box[3]) / 2;
-        return (s[2] - s[0]) * (cy - s[1]) - (s[3] - s[1]) * (cx - s[0]);
     }
 
     private static boolean overlaps(double[] a, double[] b) {
@@ -444,7 +582,9 @@ class FlowchartEdgeLabelSideTest {
             }
         }
         assertFalse(edges.isEmpty(), "the render has edge groups");
-        return new Geom(edges, nodes);
+        Element root = doc.getDocumentElement();
+        return new Geom(edges, nodes, Double.parseDouble(root.getAttribute("width")),
+            Double.parseDouble(root.getAttribute("height")));
     }
 
     private static List<Element> children(Element g) {
