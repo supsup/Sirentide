@@ -14,6 +14,17 @@ added here as they land. Source-checkout jars now identify as 0.6.0 so they
 cannot be mistaken for the published 0.5.0 artifacts. Each entry carries the date its text was first
 committed (dates added 2026-10-13 from the file's history); the entries are not in date order.
 
+- *2026-11-21.* **Label and coordinate formatters no longer saturate through `long` for huge values**
+  (plan 55246f8b). Fourteen formatters rounded to three decimals (FontMetrics to two) through
+  `Math.round` and printed whole values through a `(long)` cast, so a value beyond about 9.0e12
+  could print as a wrongly rounded number and one beyond 9.2e15 as `9223372036854775807` or its
+  rounding. They now share one guard (`NumberFormat`): the long path is kept only where it is exact
+  and a huge value prints in `Double.toString`'s scientific form. Families fixed: Sankey, pie key
+  values, label plates, timeline, root system, Dynkin, sequence, knot, class, flowchart and state
+  diagram coordinates and labels, the accessibility descriptions, the SVG emitter and the font
+  metrics. Output for every in-range value is unchanged (pinned string for string against verbatim
+  copies of the old formatters); no golden changed.
+
 - *2026-10-24.* **Short-math diamond baseline regression coverage.** Separate TD and LR tests
   require a truthful filled math fragment to remain inside the actual emitted diamond when growth
   changes its baseline. The fixtures pin guard acceptance and the initially short box, retain the

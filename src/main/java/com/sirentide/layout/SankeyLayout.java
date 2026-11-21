@@ -2,6 +2,7 @@ package com.sirentide.layout;
 
 import com.sirentide.api.MathFragmentRenderer;
 import com.sirentide.contract.SirentideRole;
+import com.sirentide.emit.NumberFormat;
 import com.sirentide.font.FontMetrics;
 import com.sirentide.ir.Sankey;
 import com.sirentide.ir.SankeyFlow;
@@ -271,7 +272,7 @@ public final class SankeyLayout {
         if (!Double.isFinite(v)) {
             v = 0.0;
         }
-        double r = Math.round(v * 1000.0) / 1000.0;
-        return r == Math.rint(r) ? Long.toString((long) r) : Double.toString(r);
+        double r = NumberFormat.round3(v);
+        return r == Math.rint(r) ? NumberFormat.whole(r) : Double.toString(r);
     }
 }
