@@ -15,15 +15,20 @@ cannot be mistaken for the published 0.5.0 artifacts. Each entry carries the dat
 committed (dates added 2026-10-13 from the file's history); the entries are not in date order.
 
 - *2026-11-21.* **Label and coordinate formatters no longer saturate through `long` for huge values**
-  (plan 55246f8b). Fourteen formatters rounded to three decimals (FontMetrics to two) through
-  `Math.round` and printed whole values through a `(long)` cast, so a value beyond about 9.0e12
-  could print as a wrongly rounded number and one beyond 9.2e15 as `9223372036854775807` or its
-  rounding. They now share one guard (`NumberFormat`): the long path is kept only where it is exact
-  and a huge value prints in `Double.toString`'s scientific form. Families fixed: Sankey, pie key
-  values, label plates, timeline, root system, Dynkin, sequence, knot, class, flowchart and state
-  diagram coordinates and labels, the accessibility descriptions, the SVG emitter and the font
-  metrics. Output for every in-range value is unchanged (pinned string for string against verbatim
-  copies of the old formatters); no golden changed.
+  (plan 55246f8b). Fourteen formatters printed a whole value through a `(long)` cast, most of them
+  after rounding through `Math.round` to three decimals (FontMetrics to two). Both saturate, so a
+  huge value could print as `9223372036854775807`, as a saturated rounding such as
+  `9223372036854776`, or as a wrongly rounded number. They now share one guard (`NumberFormat`)
+  with one rule: a whole value prints its digits below 2^53 and `Double.toString`'s form at or
+  beyond it (1e16 prints as `1.0E16`). Timeline values and Dynkin coordinates, which are not
+  rounded before the cast, keep their long digits up to 2^63 as before. Never a saturated long,
+  never a wrongly rounded number. Families fixed: Sankey, pie key values, label plates, timeline,
+  root system, Dynkin, sequence, knot, class, flowchart and state diagram coordinates and labels,
+  the accessibility descriptions, the SVG emitter and the font metrics. Below 2^53 the output is
+  unchanged wherever the old path was exact (pinned string for string against verbatim copies of
+  the old formatters). At or beyond 2^53 the rounding formatters now print `Double.toString`'s form
+  even where the old code printed digits: 2^53 itself printed as `9007199254740992` and now prints
+  as `9.007199254740992E15`. No golden changed.
 
 - *2026-10-24.* **Short-math diamond baseline regression coverage.** Separate TD and LR tests
   require a truthful filled math fragment to remain inside the actual emitted diamond when growth

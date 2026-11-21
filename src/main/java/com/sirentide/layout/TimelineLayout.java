@@ -421,6 +421,6 @@ public final class TimelineLayout {
     }
 
     private static String num(double v) {
-        return v == Math.rint(v) ? NumberFormat.whole(v) : Double.toString(v);
+        return v == Math.rint(v) ? NumberFormat.wholeUpToLong(v) : Double.toString(v);
     }
 }

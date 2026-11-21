@@ -183,7 +183,7 @@ public final class DynkinDiagramLayout {
     /// the emitter re-formats every numeric it appends, but building the `d` here keeps Path opaque.
     private static String fmt(double v) {
         if (v == Math.rint(v) && !Double.isInfinite(v)) {
-            return NumberFormat.whole(v);
+            return NumberFormat.wholeUpToLong(v);
         }
         return Double.toString(NumberFormat.round3(v));
     }
