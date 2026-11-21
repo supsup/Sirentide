@@ -14,6 +14,21 @@ added here as they land. Source-checkout jars now identify as 0.6.0 so they
 cannot be mistaken for the published 0.5.0 artifacts. Each entry carries the date its text was first
 committed (dates added 2026-10-13 from the file's history); the entries are not in date order.
 
+- *2026-11-21.* **An activation bar no reply closes ends at its last message (plan bdd2b2a8).**
+  A sequence call with no matching reply used to keep its callee's activation bar open to the
+  bottom of the diagram, so that actor read as busy until the end (the Git, Launcher and Store
+  bars of the lane-live-acceptance diagram). Now such a bar, opened by another actor's call, ends
+  at the row of the last message, at or after its own call, in which its actor is the sender or
+  the receiver, self-messages included. When that message is the call itself (the actor never
+  appears again), the bar is a short stub below the call row, 10 units tall: 2 less than the
+  space a frame leaves below its last message, so the stub ends inside any enclosing frame and
+  frames do not change. A bar opened by an unreplied self-call ends where that self-message's
+  hook returns to the lifeline, whatever the actor does later. No bar outlives its lifeline:
+  every bar, replied or not, stops at its actor's lifeline end (a destroyed participant's `X`),
+  and a bar that would start there or lower is not drawn. A bar closed by a reply above any
+  destroy is unchanged, and nesting offsets are unchanged. Diagrams with an unreplied call bake
+  differently, in those bars' heights only (the `sequence`, `sequence-blocks` and
+  `sequence-notes` goldens and the showcase page moved; their frames are unchanged).
 - *2026-10-24.* **Short-math diamond baseline regression coverage.** Separate TD and LR tests
   require a truthful filled math fragment to remain inside the actual emitted diamond when growth
   changes its baseline. The fixtures pin guard acceptance and the initially short box, retain the
