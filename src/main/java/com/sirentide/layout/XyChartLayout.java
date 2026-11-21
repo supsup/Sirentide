@@ -672,6 +672,8 @@ public final class XyChartLayout {
     }
 
     private static String num(double v) {
-        return v == Math.rint(v) ? Long.toString((long) v) : Double.toString(v);
+        // ac536457: (long) saturates, so an integral value beyond long's range (1e20) used to print as
+        // 9223372036854775807. Those use Double.toString's scientific form (1.0E20) instead.
+        return v == Math.rint(v) && Math.abs(v) < 0x1p63 ? Long.toString((long) v) : Double.toString(v);
     }
 }

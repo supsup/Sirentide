@@ -14,6 +14,18 @@ added here as they land. Source-checkout jars now identify as 0.6.0 so they
 cannot be mistaken for the published 0.5.0 artifacts. Each entry carries the date its text was first
 committed (dates added 2026-10-13 from the file's history); the entries are not in date order.
 
+- *2026-11-21.* **Chart axis ticks stay finite, distinct and in the domain (plan ac536457).** An
+  axis over a very large or very small domain used to print wrong ticks as success: `[0, 1e20]`
+  gave 1001 ticks with 2 distinct values, `[1e20, 2e20]` gave 1001 identical ticks all below the
+  domain, and `[0, 1e-14]` gave 250 zero ticks. The tick snap rounded through a `long`, which
+  saturates, and the loop stopped only past the upper bound. Ticks are now snapped only while that
+  is exact; beyond that the raw multiple of the step is used, and a tick below the domain or not
+  larger than the previous one is never emitted, so the count is bounded, strictly increasing and
+  inside the domain for any finite domain. The label formatter likewise no longer prints an
+  integral value beyond the `long` range as `9223372036854775807`; it writes scientific form
+  (`1.0E20`). Where the snap is exact (every domain the old code handled correctly, for example `[0, 0.7]`
+  or a maximum a hair below a round number) the ticks are exactly the old ticks, value for value,
+  as a test against a copy of the old algorithm pins; no golden SVG changes.
 - *2026-10-24.* **Short-math diamond baseline regression coverage.** Separate TD and LR tests
   require a truthful filled math fragment to remain inside the actual emitted diamond when growth
   changes its baseline. The fixtures pin guard acceptance and the initially short box, retain the
