@@ -18,12 +18,11 @@ class AxisScalePropertyTest {
     private static void assertSound(double min, double max) {
         String dom = "[" + min + ", " + max + "]";
         List<Double> t = new AxisScale(min, max).ticks();
-        double tol = (max - min) * 1e-9;
         assertTrue(!t.isEmpty() && t.size() <= MAX_TICKS, dom + " tick count " + t.size());
         for (int i = 0; i < t.size(); i++) {
             double v = t.get(i);
             assertTrue(Double.isFinite(v), dom + " non-finite tick " + v);
-            assertTrue(v >= min - tol && v <= max + tol, dom + " tick out of domain: " + v + " in " + t);
+            assertTrue(v >= min && v <= max, dom + " tick out of domain: " + v + " in " + t);
             if (i > 0) {
                 assertTrue(v > t.get(i - 1), dom + " not strictly increasing: " + t);
             }
@@ -82,12 +81,27 @@ class AxisScalePropertyTest {
             assertTrue(t.size() <= MAX_TICKS, "bounded " + t);
             for (int i = 0; i < t.size(); i++) {
                 assertTrue(Double.isFinite(t.get(i)));
-                assertTrue(t.get(i) >= d[0] - 1e-9 * (d[1] - d[0]) && t.get(i) <= d[1] + 1e-9 * (d[1] - d[0]),
-                    "in domain " + t);
+                assertTrue(t.get(i) >= d[0] && t.get(i) <= d[1], "in domain " + t);
                 if (i > 0) {
                     assertTrue(t.get(i) > t.get(i - 1), "strictly increasing " + t);
                 }
             }
         }
+    }
+
+    /// Sirentide 1508 (Lattice's exact review of df561abb): a snapped last tick overshot the max by
+    /// less than the old tolerance, and the near-zero snap emitted 0.0 for a domain that excludes it.
+    /// Both must now stay inside the exact closed interval, with the canonical control unchanged.
+    @Test
+    void ticksStayInsideTheExactDomainAtBothEndpoints() {
+        List<Double> overshoot = new AxisScale(0.0, 0.69999999995).ticks();
+        assertTrue(overshoot.stream().allMatch(v -> v >= 0.0 && v <= 0.69999999995), "overshoot " + overshoot);
+        assertTrue(!overshoot.contains(0.7), "0.7 must not be emitted: " + overshoot);
+        List<Double> negative = new AxisScale(-1e20, -1.0).ticks();
+        assertTrue(negative.stream().allMatch(v -> v >= -1e20 && v <= -1.0), "negative " + negative);
+        assertTrue(!negative.contains(0.0), "0.0 must not be emitted: " + negative);
+        assertEquals(List.of(0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7), new AxisScale(0.0, 0.7).ticks());
+        assertSound(0.0, 0.69999999995);
+        assertSound(-1e20, -1.0);
     }
 }

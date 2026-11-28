@@ -140,6 +140,16 @@ public final class AxisScale {
             }
             // Snap away tiny -0.0 / floating dust so ticks format deterministically.
             tick = Math.abs(tick) < tol ? 0.0 : tick;
+            // The domain is exact for what is EMITTED (Sirentide 1508). `tol` above only stops the
+            // loop and lets an unsnapped multiple be clamped; a snapped tick may still sit up to `tol`
+            // past an endpoint ([0, 0.69999999995] snaps its last multiple to 0.7), and the near-zero
+            // snap can turn the zero multiple into a value outside a domain that excludes zero
+            // ([-1e20, -1]). Both are dropped here, after rounding and normalization, so no later
+            // step can move an emitted tick out of [min, max]. A tick that was already inside the
+            // domain is untouched.
+            if (tick < min || tick > max) {
+                continue;
+            }
             if (tick > prev) {   // strictly increasing: a step below the double spacing repeats a value
                 out.add(tick);
                 prev = tick;

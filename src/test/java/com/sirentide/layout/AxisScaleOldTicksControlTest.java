@@ -57,12 +57,15 @@ class AxisScaleOldTicksControlTest {
         return out;
     }
 
-    private static boolean sound(List<Double> t) {
+    /// An old output counts as sound only if every tick is finite, strictly increasing and inside
+    /// the EXACT domain (Sirentide 1508): equality is required only where the old code was right.
+    private static boolean sound(List<Double> t, double min, double max) {
         if (t.isEmpty() || t.size() > 20) {
             return false;
         }
         for (int i = 0; i < t.size(); i++) {
-            if (!Double.isFinite(t.get(i)) || (i > 0 && t.get(i) <= t.get(i - 1))) {
+            if (!Double.isFinite(t.get(i)) || t.get(i) < min || t.get(i) > max
+                    || (i > 0 && t.get(i) <= t.get(i - 1))) {
                 return false;
             }
         }
@@ -78,7 +81,7 @@ class AxisScaleOldTicksControlTest {
             return;
         }
         List<Double> old = oldTicks(min, max);
-        if (!sound(old)) {
+        if (!sound(old, min, max)) {
             return;
         }
         compared++;
