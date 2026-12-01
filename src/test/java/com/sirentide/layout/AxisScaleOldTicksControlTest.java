@@ -8,7 +8,11 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /// Control arm for plan ac536457: wherever the OLD ticks() (main at 5c4e17972ab9, copied verbatim
-/// below) was already sound, the fixed ticks() must emit the same values, value for value.
+/// below) was already sound AND the domain lies in the PRECISE-SNAPPING region (every tick is snapped
+/// to the step's decimals exactly: at most 12 decimals and |tick * 10^decimals| < 9e15), the fixed
+/// ticks() must emit the same values, value for value. Outside that region the fixed code uses the raw
+/// multiple of the step instead of an imprecise rounding, so a sound old output may differ; that is
+/// intended and pinned below (Sirentide 1541: [1e15, 1e15 + 2]).
 class AxisScaleOldTicksControlTest {
 
     private static double niceNum(double x, boolean round) {
@@ -72,6 +76,40 @@ class AxisScaleOldTicksControlTest {
         return true;
     }
 
+    /// The fixed ticks() snaps a tick only while `decimals <= 12` and `|raw * 10^decimals| < 9e15`
+    /// (AxisScale.ticks). A domain is in the precise-snapping region when every tick it can produce
+    /// (all within one step of the domain) meets that condition; only there is old-for-new equality
+    /// the contract (Sirentide 1541).
+    private static boolean preciseSnapping(double min, double max) {
+        double step = niceNum((max - min) / 5.0, true);
+        if (!(step > 0) || !Double.isFinite(step)) {
+            return false;
+        }
+        int decimals = (int) Math.ceil(-Math.log10(step) - 1e-9);
+        if (decimals > 12) {
+            return false;
+        }
+        double pow = Math.pow(10, Math.max(0, decimals));
+        return (Math.max(Math.abs(min), Math.abs(max)) + step) * pow < 9.0e15;
+    }
+
+    /// Sirentide 1541 (Lattice): a large offset with a small span is OUTSIDE the precise-snapping
+    /// region. The old code rounded through `Math.round` there and emitted sound but imprecise ticks
+    /// (offsets 0, 0.375, 1, 1.625, 2 from 1e15); the fixed code emits the raw multiples of the step
+    /// (0, 0.5, 1, 1.5, 2). The change is intended and pinned here, with both outputs checked sound.
+    @Test
+    void aLargeOffsetSmallSpanDomainIsOutsideTheEqualityContractAndItsNewTicksArePinned() {
+        double x = 1e15;
+        List<Double> old = oldTicks(x, x + 2);
+        List<Double> now = new AxisScale(x, x + 2).ticks();
+        assertTrue(sound(old, x, x + 2), "the old output was sound: " + old);
+        assertTrue(sound(now, x, x + 2), "the new output is sound: " + now);
+        assertEquals(List.of(x, x + 0.375, x + 1, x + 1.625, x + 2), old, "the old output, as reproduced in 1541");
+        assertEquals(List.of(x, x + 0.5, x + 1, x + 1.5, x + 2), now, "the intended new output");
+        assertTrue(!preciseSnapping(x, x + 2), "the domain is outside the region the equality contract covers");
+        assertTrue(preciseSnapping(0.0, 0.7), "control: an ordinary domain is inside it");
+    }
+
     private static int compared;
 
     private static void same(double a, double b) {
@@ -81,7 +119,7 @@ class AxisScaleOldTicksControlTest {
             return;
         }
         List<Double> old = oldTicks(min, max);
-        if (!sound(old, min, max)) {
+        if (!sound(old, min, max) || !preciseSnapping(min, max)) {
             return;
         }
         compared++;

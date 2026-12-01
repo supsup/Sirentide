@@ -23,9 +23,12 @@ committed (dates added 2026-10-13 from the file's history); the entries are not 
   larger than the previous one is never emitted, so the count is bounded, strictly increasing and
   inside the domain for any finite domain. The label formatter likewise no longer prints an
   integral value beyond the `long` range as `9223372036854775807`; it writes scientific form
-  (`1.0E20`). Where the snap is exact (every domain the old code handled correctly, for example `[0, 0.7]`
-  or a maximum a hair below a round number) the ticks are exactly the old ticks, value for value,
-  as a test against a copy of the old algorithm pins; no golden SVG changes.
+  (`1.0E20`). Where the snap is exact (at most 12 decimals and every tick times 10^decimals below
+  9e15, which covers ordinary domains such as `[0, 0.7]` or a maximum a hair below a round number)
+  the ticks are exactly the old ticks wherever the old ones were sound, value for value, as a test
+  against a copy of the old algorithm pins; no golden SVG changes. Outside that region the old code
+  rounded imprecisely, and a sound old output can change: `[1e15, 1e15 + 2]` gave ticks at 0, 0.375,
+  1, 1.625 and 2 above 1e15 and now gives 0, 0.5, 1, 1.5 and 2 (pinned by a test).
 - *2026-11-21.* **Label and coordinate formatters no longer saturate through `long` for huge values**
   (plan 55246f8b). Fourteen formatters printed a whole value through a `(long)` cast, most of them
   after rounding through `Math.round` to three decimals (FontMetrics to two). Both saturate, so a

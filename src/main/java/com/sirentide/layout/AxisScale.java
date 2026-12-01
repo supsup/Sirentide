@@ -111,8 +111,10 @@ public final class AxisScale {
         // Beyond either, Math.round saturates to Long.MAX_VALUE (domain [0,1e20]) or rounds every tick
         // to 0 (domain [0,1e-14]) and, with the loop breaking only on the UPPER bound, ran to 1001
         // identical ticks. Outside the safe region the raw multiple of `step` is already as precise
-        // as a double can hold, so it is used as-is (clamped into the domain; a snapped tick is never clamped,
-        // so every tick the old code emitted for a sound domain is emitted unchanged).
+        // as a double can hold, so it is used as-is (clamped into the domain). Inside the snapping region
+        // every tick the old code emitted for a sound domain is emitted unchanged; outside it the old
+        // rounding was imprecise, so a sound old output can differ (Sirentide 1541: [1e15, 1e15 + 2] was
+        // 0, 0.375, 1, 1.625, 2 above 1e15 and is now 0, 0.5, 1, 1.5, 2).
         int decimals = (int) Math.ceil(-Math.log10(step) - 1e-9);
         boolean snap = decimals <= 12;
         double pow = Math.pow(10, Math.max(0, decimals));
