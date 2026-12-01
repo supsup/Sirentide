@@ -109,8 +109,70 @@ public final class FlowchartLayout {
     // same-target box, it is STACKED one line below — this is the minimal vertical offset.
     private static final double EDGE_LABEL_STACK = EDGE_LABEL_SIZE * 1.5;
     private static final int MAX_LABEL_STACK = 16;      // bound the greedy fan-down (deterministic, no runaway)
+    // Detached-label post-pass (plan 8657189c). Every edge label is first placed exactly as before
+    // (the same-target fan-down above, with the arrowhead and earlier-label avoidance). Then a label
+    // on a STRAIGHT SPAN-1 FORWARD edge (TD or LR) that this left DETACHED, beyond the side of its
+    // target its edge enters or more than BESIDE_REACH from its own drawn line, moves to the nearest
+    // qualifying offset on a NEAR_STEP lattice (NEAR_STEPS steps up and down, NEAR_STEPS_X steps
+    // sideways along its own text line); with none, it keeps its place (DetachedLabels). Back-edges
+    // and long edges keep their placement.
+    private static final double NEAR_STEP = EDGE_LABEL_GAP;           // lattice step, px
+    private static final int NEAR_STEPS = 12;                          // vertical half-width in steps
+    // A label box is BESIDE its own edge when the box grown by this on every side meets a drawn piece
+    // of the edge's line (max-norm distance <= BESIDE_REACH). Every natural placement qualifies: a TD
+    // label sits EDGE_LABEL_GAP from its line, an LR label over a flat edge about 8.5 px above it.
+    private static final double BESIDE_REACH = 2 * EDGE_LABEL_GAP;
+    // Sideways half-width in steps (28, so 140 px): far enough for the widest label
+    // (MAX_EDGE_LABEL_W) to cross to the other side of a steep own line and still come within
+    // BESIDE_REACH of it.
+    private static final int NEAR_STEPS_X = (int) ((MAX_EDGE_LABEL_W + 2 * BESIDE_REACH) / NEAR_STEP);
+    // The candidate offsets {dx, dy}, the natural position (0, 0) first, then the lattice nearest
+    // first: by distance, then the smaller sideways move, then up before down, then left before right
+    // (deterministic, label-independent).
+    private static final double[][] NEAR_OFFSETS = nearOffsets();
+    // A moved label's outline is rounded to 0.01 px when it is emitted, so the post-pass requires
+    // every clearance with this much to spare.
+    private static final double REATTACH_EPS = 0.01;
     private static final java.util.regex.Pattern LABEL_NUM = java.util.regex.Pattern.compile("[-0-9.]+");
     private static final double CLAMP_MARGIN = 2;       // min gap kept between a glyph box and the canvas edge
+
+    /// The {@link #NEAR_OFFSETS} candidates, the natural position first (plan 8657189c).
+    private static double[][] nearOffsets() {
+        List<int[]> cells = new ArrayList<>();
+        for (int i = -NEAR_STEPS_X; i <= NEAR_STEPS_X; i++) {
+            for (int j = -NEAR_STEPS; j <= NEAR_STEPS; j++) {
+                cells.add(new int[] {i, j});
+            }
+        }
+        cells.sort((a, b) -> {
+            int c = Integer.compare(a[0] * a[0] + a[1] * a[1], b[0] * b[0] + b[1] * b[1]);
+            if (c == 0) {
+                c = Integer.compare(Math.abs(a[0]), Math.abs(b[0]));
+            }
+            if (c == 0) {
+                c = Integer.compare(a[1], b[1]);
+            }
+            if (c == 0) {
+                c = Integer.compare(a[0], b[0]);
+            }
+            return c;
+        });
+        double[][] out = new double[cells.size()][];
+        for (int k = 0; k < out.length; k++) {
+            out[k] = new double[] {cells.get(k)[0] * NEAR_STEP, cells.get(k)[1] * NEAR_STEP};
+        }
+        return out;
+    }
+
+    /// The side of its target a straight forward edge enters: TOP in a TD flowchart, LEFT in an LR
+    /// one (plan 8657189c).
+    enum Entry { TOP, LEFT }
+
+    /// The straight span-1 forward edge a label belongs to, for the detached-label post-pass (plan
+    /// 8657189c): the side `entry` of its target the edge enters and that side's coordinate `near`
+    /// (TOP: the target's top y; LEFT: its left x). Back-edges and long edges carry none, so their
+    /// labels keep their placement.
+    record LabelEdge(Entry entry, double near) {}
 
     // -- subgraph CLUSTER frames. A titled bounding box (a stroke-only rectangle = four Lines, so no
     // new emitter surface; a filled top BAND holds the title) enclosing a cluster's member node rects
@@ -181,8 +243,37 @@ public final class FlowchartLayout {
         return FONT.ellipsize(label, canvasW - 2 * CLAMP_MARGIN, EDGE_LABEL_SIZE);
     }
 
-    /// Emit an edge/transition label, routing any `$…$` run through the shared {@link MathLabel} seam
-    /// when a renderer is present (plan sirentide-math-in-all-label-types). `anchorX`/`gap` +
+    /// One edge label as {@link #placeEdgeLabel} left it (plan 8657189c): what {@link #drawEdgeLabel}
+    /// needs, the `natural` box the de-collider was given, and the offset from it: `dy` from the
+    /// de-collider, then `dx` and `dy` from the detached-label post-pass. `ink` is the plain label's
+    /// ink box at that offset (null when nothing will be drawn or the outline has no box); a math
+    /// label's is its nominal box at that offset.
+    private static final class PlacedLabel {
+        final EdgeLabelJob job;
+        final MathLabel.Measured math;   // null for a plain-text label
+        final String text;                // the canvas-bounded plain text; null for a math label
+        final double lblX;
+        final double w;
+        final double[] natural;
+        double dx;
+        double dy;
+        double[] ink;
+
+        PlacedLabel(EdgeLabelJob job, MathLabel.Measured math, String text, double lblX, double w,
+                    double[] natural, double dy, double[] ink) {
+            this.job = job;
+            this.math = math;
+            this.text = text;
+            this.lblX = lblX;
+            this.w = w;
+            this.natural = natural;
+            this.dy = dy;
+            this.ink = ink;
+        }
+    }
+
+    /// Place an edge/transition label, routing any `$…$` run through the shared {@link MathLabel}
+    /// seam when a renderer is present (plan sirentide-math-in-all-label-types). `anchorX`/`gap` +
     /// `subtractWidth` reproduce each call site's outside-of-edge origin rule (a left-going edge's
     /// label right-aligns: its RIGHT edge sits `gap` left of the anchor; every other case left-aligns
     /// `gap` right of it). `baselineY` is the pre-computed label baseline. A `null`/`hasMath`-false
@@ -191,56 +282,45 @@ public final class FlowchartLayout {
     /// A math label SKIPS the canvas ellipsize (a formula must not be cut mid-run) and is measured on
     /// its composite width, then clamped in-frame the same way.
     ///
-    /// `painted` is the diagram's shape list so far (clusters and earlier edges). EVERY plain label
-    /// gets a backing plate and the plate's contrast colour, whether or not its ink crosses anything
-    /// (plan 5ce905a8, {@link LabelPlate}; plan 3e1104cf: an uncrossed label used to draw its own
-    /// colour straight on the page, unreadable on a dark host). The plate goes above the edge lines
-    /// the ink crosses (none, for a label beside its edge) and below the arrowhead, and the glyphs
-    /// come last ({@link LabelPlate} paint order, review 1335).
-    ///
     /// `heads` are the de-collider's obstacle boxes: EVERY arrowhead in the diagram, this edge's own
     /// and later edges' included (review 1337 F1), and every earlier label's ink box grown by
     /// {@link LabelPlate#PAD} (review 1341). A plain label's ink box is placed clear of them.
-    /// `earlierInks` are the ink boxes of the labels already emitted; they are cut out of
-    /// this label's plate (review 1337 F2). Returns this plain label's final ink box, or `null`
-    /// (no label, a math label, or nothing drawn).
-    private static double[] emitEdgeLabel(List<Shape> shapes, String raw, double anchorX, double baselineY,
-                                          boolean subtractWidth, double gap, double canvasW,
-                                          LabelDecollider dec, int target, String color,
-                                          MathFragmentRenderer math, List<Shape> painted,
-                                          List<double[]> heads, List<double[]> earlierInks) {
+    ///
+    /// Placing draws nothing (plan 8657189c split placing from drawing so a detached label can move
+    /// before any plate is laid): every outline here is built with the diagnostics tap suspended,
+    /// and {@link #drawEdgeLabel} makes the label's one EmittedText record. Returns null when there
+    /// is nothing to place (no label, a blank one, an unreadable outline).
+    private static PlacedLabel placeEdgeLabel(EdgeLabelJob job, double gap, double canvasW,
+                                              LabelDecollider dec, MathFragmentRenderer math,
+                                              List<double[]> heads) {
+        String raw = job.raw();
         if (raw == null) {
             return null;
         }
+        double anchorX = job.anchorX();
+        double baselineY = job.baselineY();
         if (math != null && MathLabel.hasMath(raw)) {
             MathLabel.Measured mm = MathLabel.measure(raw, EDGE_LABEL_SIZE, FONT, math);
             double w = mm.width();
-            double lblX = subtractWidth ? anchorX - gap - w : anchorX + gap;
+            double lblX = job.subtractWidth() ? anchorX - gap - w : anchorX + gap;
             lblX = clampLabelX(lblX, w, canvasW);
             // Nominal box for a composite math run (glyphs sit above the baseline); de-collide against
             // same-target labels, then emit at the resolved baseline (dy==0 => byte-identical).
-            double dy = dec.resolve(target,
-                new double[] {lblX, baselineY - EDGE_LABEL_SIZE, lblX + w, baselineY});
-            MathLabel.emit(mm, lblX, baselineY + dy, color, EDGE_LABEL_SIZE, FONT, shapes);
-            return null;
+            double[] box = {lblX, baselineY - EDGE_LABEL_SIZE, lblX + w, baselineY};
+            double dy = dec.resolve(job.target(), box);
+            return new PlacedLabel(job, mm, null, lblX, w, box, dy,
+                new double[] {box[0], box[1] + dy, box[2], box[3] + dy});
         }
         String fl = boundLabelToCanvas(raw, canvasW);
         if (fl.isBlank()) {
             return null;
         }
         double w = FONT.runWidth(fl, EDGE_LABEL_SIZE);
-        double lblX = subtractWidth ? anchorX - gap - w : anchorX + gap;
+        double lblX = job.subtractWidth() ? anchorX - gap - w : anchorX + gap;
         lblX = clampLabelX(lblX, w, canvasW);
         // Measuring is not emission: the natural-position outline only feeds the de-collider, so it
-        // is built with the diagnostics tap suspended, and the one emitted run below is the label's
-        // only EmittedText record (a moved label used to be recorded twice, once per position).
-        String ld;
-        boolean suspended = EmittedText.enterPlainRender();
-        try {
-            ld = FONT.textPathD(fl, lblX, baselineY, EDGE_LABEL_SIZE);
-        } finally {
-            EmittedText.exitPlainRender(suspended);
-        }
+        // is built with the diagnostics tap suspended (a moved label used to be recorded twice).
+        String ld = measuredPathD(fl, lblX, baselineY);
         if (ld.isBlank()) {
             return null;
         }
@@ -251,8 +331,49 @@ public final class FlowchartLayout {
         // byte-identical to the pre-fix path.
         // Review 1337 F1 and 1341: the box also moves off any arrowhead or earlier label's padded ink
         // box it would sit on (dy==0 when clear).
-        double dy = dec.resolve(target, pathBBox(ld), heads);
-        ld = FONT.textPathD(fl, lblX, baselineY + dy, EDGE_LABEL_SIZE);
+        double[] natural = pathBBox(ld);
+        double dy = dec.resolve(job.target(), natural, heads);
+        return new PlacedLabel(job, null, fl, lblX, w, natural, dy, plainInk(fl, lblX, baselineY + dy));
+    }
+
+    /// The glyph outline of `text` at pen (`x`, `baselineY`), built with the diagnostics tap
+    /// suspended: a measurement, not an emission.
+    private static String measuredPathD(String text, double x, double baselineY) {
+        boolean suspended = EmittedText.enterPlainRender();
+        try {
+            return FONT.textPathD(text, x, baselineY, EDGE_LABEL_SIZE);
+        } finally {
+            EmittedText.exitPlainRender(suspended);
+        }
+    }
+
+    /// The ink box the plain label `text` will have when drawn at pen (`x`, `baselineY`): null when
+    /// its outline is blank (nothing is drawn) or has no box.
+    private static double[] plainInk(String text, double x, double baselineY) {
+        String ld = measuredPathD(text, x, baselineY);
+        return ld.isBlank() ? null : LabelPlate.inkBox(List.of(ld));
+    }
+
+    /// Draw a label {@link #placeEdgeLabel} placed, at its final offset, into its edge's shape list.
+    ///
+    /// `painted` is the diagram's shape list so far (clusters and earlier edges). EVERY plain label
+    /// gets a backing plate and the plate's contrast colour, whether or not its ink crosses anything
+    /// (plan 5ce905a8, {@link LabelPlate}; plan 3e1104cf: an uncrossed label used to draw its own
+    /// colour straight on the page, unreadable on a dark host). The plate goes above the edge lines
+    /// the ink crosses (none, for a label beside its edge) and below the arrowhead, and the glyphs
+    /// come last ({@link LabelPlate} paint order, review 1335).
+    ///
+    /// `earlierInks` are the ink boxes of the labels already drawn; they are cut out of this label's
+    /// plate (review 1337 F2). Returns this plain label's final ink box, or `null` (a math label, or
+    /// nothing drawn).
+    private static double[] drawEdgeLabel(PlacedLabel p, List<Shape> painted, List<double[]> earlierInks) {
+        List<Shape> shapes = p.job.group();
+        if (p.math != null) {
+            MathLabel.emit(p.math, p.lblX, p.job.baselineY() + p.dy, p.job.color(), EDGE_LABEL_SIZE, FONT,
+                shapes);
+            return null;
+        }
+        String ld = FONT.textPathD(p.text, p.lblX + p.dx, p.job.baselineY() + p.dy, EDGE_LABEL_SIZE);
         if (ld.isBlank()) {
             return null;
         }
@@ -272,27 +393,29 @@ public final class FlowchartLayout {
             plated = LabelPlate.place(shapes, shapes == painted ? headAt : 0, headAt, ink, painted,
                 LabelPlate.ACTIVE_REACH, earlierInks);
         }
-        shapes.add(plated ? LabelPlate.text(ld) : new GlyphRun(ld, color));
+        shapes.add(plated ? LabelPlate.text(ld) : new GlyphRun(ld, p.job.color()));
         return ink;
     }
 
     /// One edge label waiting for {@link #emitEdgeLabels}: the edge's index and shape list plus
-    /// the {@link #emitEdgeLabel} arguments that vary per edge.
+    /// the {@link #placeEdgeLabel} arguments that vary per edge (`own`: plan 8657189c).
     private record EdgeLabelJob(int edge, List<Shape> group, String raw, double anchorX,
-                                double baselineY, boolean subtractWidth, int target, String color) {}
+                                double baselineY, boolean subtractWidth, int target, String color,
+                                LabelEdge own) {}
 
     /// Queues an edge label for the pass after every edge's lines and arrowheads exist (review 1337),
-    /// or, on the never-taken legacy flat path (`!anchored`, `group` is the diagram list), emits it
-    /// at once exactly as before.
+    /// or, on the never-taken legacy flat path (`!anchored`, `group` is the diagram list), places
+    /// and draws it at once exactly as before.
     private static void edgeLabel(boolean anchored, List<EdgeLabelJob> jobs, EdgeLabelJob job,
                                   double canvasW, LabelDecollider dec, MathFragmentRenderer math,
                                   List<Shape> shapes) {
         if (anchored) {
             jobs.add(job);
         } else {
-            emitEdgeLabel(job.group(), job.raw(), job.anchorX(), job.baselineY(), job.subtractWidth(),
-                EDGE_LABEL_GAP, canvasW, dec, job.target(), job.color(), math, shapes, List.of(),
-                List.of());
+            PlacedLabel p = placeEdgeLabel(job, EDGE_LABEL_GAP, canvasW, dec, math, List.of());
+            if (p != null) {
+                drawEdgeLabel(p, shapes, List.of());
+            }
         }
     }
 
@@ -302,24 +425,53 @@ public final class FlowchartLayout {
     /// came before it:
     ///   - every label is placed with all arrowheads as obstacles, its own included, so no glyph
     ///     sits on or under an arrowhead (F1);
-    ///   - labels are emitted in edge order against `base` plus the earlier edges (what is painted
-    ///     under them); every earlier label's ink box, grown by {@link LabelPlate#PAD}, is an
-    ///     obstacle too (review 1341), so no two edge labels' ink boxes overlap and no later plate
-    ///     reaches an earlier label's ink; each plate still has the earlier labels' ink cut out of
-    ///     it as a safety net for the all-slots-blocked fallback;
+    ///   - labels are placed in edge order; every earlier label's ink box, grown by
+    ///     {@link LabelPlate#PAD}, is an obstacle too (review 1341), so no two edge labels' ink boxes
+    ///     overlap and no later plate reaches an earlier label's ink;
+    ///   - plan 8657189c: a label on a straight forward edge that placement left detached from its
+    ///     edge then moves to the nearest place beside it, when one qualifies
+    ///     ({@link DetachedLabels#reattach}), and canvasH's stacked-label growth is recomputed from
+    ///     the final offsets (identical when nothing moved);
+    ///   - labels are drawn in edge order against `base` plus the earlier edges (what is painted
+    ///     under them), each plate with the earlier labels' ink cut out of it as a safety net for the
+    ///     all-slots-blocked fallback;
     ///   - then every edge's lines are broken around the labels of EARLIER edges, which that edge
     ///     is painted over (F2, {@link LabelPlate#gap}).
     /// Each label still lives in its own edge's group, painted last there, so the one-group-per-
     /// element anchor contract is unchanged.
     private static void emitEdgeLabels(List<Shape> base, List<List<Shape>> groups,
-                                       List<EdgeLabelJob> jobs, double canvasW, LabelDecollider dec,
-                                       MathFragmentRenderer math) {
+                                       List<EdgeLabelJob> jobs, double canvasW, double canvasH,
+                                       LabelDecollider dec, MathFragmentRenderer math) {
         // Obstacles for the de-collider: every arrowhead (F1), then each placed label's padded ink
-        // box as it is emitted (review 1341).
+        // box as it is placed (review 1341).
         List<double[]> obstacles = new ArrayList<>();
         for (List<Shape> g : groups) {
             obstacles.addAll(LabelPlate.arrowheadBoxes(g));
         }
+        List<PlacedLabel> placed = new ArrayList<>();
+        for (EdgeLabelJob job : jobs) {   // jobs are in edge order
+            PlacedLabel p = placeEdgeLabel(job, EDGE_LABEL_GAP, canvasW, dec, math, obstacles);
+            if (p == null) {
+                continue;
+            }
+            placed.add(p);
+            if (p.math == null && p.ink != null) {
+                double pad = LabelPlate.PAD;
+                obstacles.add(new double[] {p.ink[0] - pad, p.ink[1] - pad, p.ink[2] + pad, p.ink[3] + pad});
+            }
+        }
+        // Plan 8657189c: move the detached labels, then recompute the stacked-label bottom the caller
+        // grows canvasH to, from the FINAL offsets (the de-collider's own rule: natural bottom + dy
+        // for every label with dy > 0), so a label moved up no longer holds the canvas open and an
+        // unmoved diagram gets exactly the value the de-collider computed.
+        DetachedLabels.reattach(placed, groups, dec.nodeBoxes(), canvasW, canvasH);
+        double stackedBottom = Double.NEGATIVE_INFINITY;
+        for (PlacedLabel p : placed) {
+            if (p.dy > 0) {
+                stackedBottom = Math.max(stackedBottom, p.natural[3] + p.dy);
+            }
+        }
+        dec.restack(stackedBottom);
         List<List<double[]>> inksByEdge = new ArrayList<>();
         for (int i = 0; i < groups.size(); i++) {
             inksByEdge.add(new ArrayList<>());
@@ -328,16 +480,11 @@ public final class FlowchartLayout {
         List<double[]> earlierInks = new ArrayList<>();
         int next = 0;
         for (int i = 0; i < groups.size(); i++) {
-            while (next < jobs.size() && jobs.get(next).edge() == i) {
-                EdgeLabelJob job = jobs.get(next++);
-                double[] ink = emitEdgeLabel(job.group(), job.raw(), job.anchorX(), job.baselineY(),
-                    job.subtractWidth(), EDGE_LABEL_GAP, canvasW, dec, job.target(), job.color(), math,
-                    painted, obstacles, List.copyOf(earlierInks));
+            while (next < placed.size() && placed.get(next).job.edge() == i) {
+                double[] ink = drawEdgeLabel(placed.get(next++), painted, List.copyOf(earlierInks));
                 if (ink != null) {
                     inksByEdge.get(i).add(ink);
                     earlierInks.add(ink);
-                    double pad = LabelPlate.PAD;
-                    obstacles.add(new double[] {ink[0] - pad, ink[1] - pad, ink[2] + pad, ink[3] + pad});
                 }
             }
             painted.addAll(groups.get(i));
@@ -438,6 +585,19 @@ public final class FlowchartLayout {
             return stackedBottom;
         }
 
+        /// Replaces {@link #stackedBottom()} with the value recomputed from the labels' final offsets
+        /// after the detached-label post-pass (plan 8657189c). The label pass computes it with this
+        /// class's own rule, so a diagram where nothing moved gets the same value back.
+        void restack(double bottom) {
+            stackedBottom = bottom;
+        }
+
+        /// The node boxes [x0, y0, x1, y1], read-only (plan 8657189c: the post-pass keeps a moved
+        /// label off every node, as the fan-down does).
+        List<double[]> nodeBoxes() {
+            return java.util.Collections.unmodifiableList(nodeBoxes);
+        }
+
         /// True iff {@code box} (shifted down by {@code dy}) overlaps any box in {@code others} in BOTH
         /// axes. Edge-touching (<=) counts as disjoint — a label abutting another does not overprint.
         private static boolean overlapsAny(double[] box, List<double[]> others, double dy) {
@@ -448,6 +608,355 @@ public final class FlowchartLayout {
                 }
             }
             return false;
+        }
+    }
+
+    /// The detached-label post-pass (plan 8657189c). It runs after every label is placed exactly as
+    /// before and before any is drawn. It moves ONLY a plain label on a straight span-1 forward edge
+    /// (TD or LR) that placement left DETACHED: past the side of its target its edge enters
+    /// ({@link #beyond}), or not {@link #beside} its own DRAWN line (the edge's own `Line` shapes, a
+    /// dotted edge's dashes, less the parts the label pass will cut out around earlier labels,
+    /// {@link #drawnPieces}). It takes the first {@link #NEAR_OFFSETS} offset from the label's
+    /// natural box that {@link #nearest} accepts; with none, the placement stands. Back-edges, long
+    /// edges and math labels are never moved, and neither is a label of a CONVERGENT fan (its target
+    /// has another label): those stack on purpose (plans ea20153b and 5ce905a8, sirentide 514 and
+    /// 523), so the flowchart-convergent golden and an LR fan such as `A -->|resume| X`,
+    /// `B -->|exit| X`, `C -->|retry| X` keep their placement exactly.
+    private static final class DetachedLabels {
+        private DetachedLabels() {}
+
+        /// Moves the detached labels of `placed` (edge order), each judged against the others'
+        /// current boxes, so a label moved earlier is an obstacle at its new place.
+        static void reattach(List<PlacedLabel> placed, List<List<Shape>> groups, List<double[]> nodes,
+                             double canvasW, double canvasH) {
+            List<List<double[]>> lines = new ArrayList<>();
+            List<List<double[]>> heads = new ArrayList<>();
+            List<double[]> allHeads = new ArrayList<>();
+            for (List<Shape> g : groups) {
+                List<double[]> ls = new ArrayList<>();
+                for (Shape s : g) {
+                    if (s instanceof Line l) {
+                        ls.add(new double[] {l.x1(), l.y1(), l.x2(), l.y2(), l.strokeWidth()});
+                    }
+                }
+                lines.add(ls);
+                List<double[]> hs = LabelPlate.arrowheadBoxes(g);
+                heads.add(hs);
+                allHeads.addAll(hs);
+            }
+            Map<Integer, Integer> perTarget = new HashMap<>();
+            for (PlacedLabel p : placed) {
+                perTarget.merge(p.job.target(), 1, Integer::sum);
+            }
+            for (PlacedLabel p : placed) {
+                LabelEdge own = p.job.own();
+                if (own == null || p.math != null || p.ink == null || perTarget.get(p.job.target()) > 1) {
+                    continue;
+                }
+                List<double[]> drawn = drawnPieces(lines.get(p.job.edge()), placed, p.job.edge());
+                if (drawn.isEmpty() || (!beyond(p.ink, own) && beside(p.ink, drawn))) {
+                    continue;   // attached (or no drawn line to attach to): placement stands
+                }
+                double[] off = nearest(p, own, drawn, placed, lines, heads, allHeads, nodes, canvasW, canvasH);
+                if (off != null) {
+                    p.dx = off[0];
+                    p.dy = off[1];
+                    p.ink = plainInk(p.text, p.lblX + p.dx, p.job.baselineY() + p.dy);
+                }
+            }
+        }
+
+        /// The first offset {dx, dy} of {@link #NEAR_OFFSETS} (the natural place first, then nearest
+        /// first) at which label `p`'s natural box qualifies, or null. A candidate qualifies when it:
+        ///   - keeps the pen origin inside the clampLabelX interval and the box inside the canvas
+        ///     margin vertically (an offset of 0 is always allowed on either axis);
+        ///   - is not {@link #beyond} its target's near edge and is {@link #beside} its own drawn line;
+        ///   - overlaps no other label's box grown by {@link LabelPlate#PAD} (the plate rule), no node
+        ///     box and no arrowhead (each with {@link #REATTACH_EPS} to spare);
+        ///   - is reached by no OTHER edge: its plate (box + PAD) meets no other edge's drawn line
+        ///     grown by that stroke's reach, and overlaps no other edge's arrowhead;
+        ///   - is {@link #nearerOwn}: strictly nearer its own drawn line than any other edge's, with
+        ///     no other edge's line between them.
+        private static double[] nearest(PlacedLabel p, LabelEdge own, List<double[]> drawn,
+                                        List<PlacedLabel> placed, List<List<double[]>> lines,
+                                        List<List<double[]>> heads, List<double[]> allHeads,
+                                        List<double[]> nodes, double canvasW, double canvasH) {
+            double[] nat = p.natural;
+            int edge = p.job.edge();
+            // Anything farther than this from the lattice's reach cannot block or out-near a candidate.
+            double margin = BESIDE_REACH + LabelPlate.PAD + EDGE_WIDTH_THICK + 1;
+            double[] window = {nat[0] - NEAR_STEPS_X * NEAR_STEP - margin, nat[1] - NEAR_STEPS * NEAR_STEP - margin,
+                nat[2] + NEAR_STEPS_X * NEAR_STEP + margin, nat[3] + NEAR_STEPS * NEAR_STEP + margin};
+            List<double[]> labels = new ArrayList<>();
+            for (PlacedLabel q : placed) {
+                if (q != p && q.ink != null) {
+                    double pad = LabelPlate.PAD;
+                    labels.add(new double[] {q.ink[0] - pad, q.ink[1] - pad, q.ink[2] + pad, q.ink[3] + pad});
+                }
+            }
+            List<double[]> blocks = new ArrayList<>(inWindow(labels, window));
+            blocks.addAll(inWindow(nodes, window));
+            blocks.addAll(inWindow(allHeads, window));
+            List<double[]> otherLines = new ArrayList<>();
+            List<double[]> otherHeads = new ArrayList<>();
+            for (int e = 0; e < lines.size(); e++) {
+                if (e == edge) {
+                    continue;
+                }
+                for (double[] l : lines.get(e)) {
+                    if (window[0] <= Math.max(l[0], l[2]) && Math.min(l[0], l[2]) <= window[2]
+                        && window[1] <= Math.max(l[1], l[3]) && Math.min(l[1], l[3]) <= window[3]) {
+                        otherLines.add(l);
+                    }
+                }
+                otherHeads.addAll(inWindow(heads.get(e), window));
+            }
+            double minDx = Math.min(0, CLAMP_MARGIN - p.lblX);
+            double maxDx = Math.max(0, canvasW - CLAMP_MARGIN - p.w - p.lblX);
+            double minDy = Math.min(0, CLAMP_MARGIN - nat[1]);
+            double maxDy = Math.max(0, canvasH - CLAMP_MARGIN - nat[3]);
+            for (double[] off : NEAR_OFFSETS) {
+                double dx = off[0];
+                double dy = off[1];
+                if (dx < minDx || dx > maxDx || dy < minDy || dy > maxDy) {
+                    continue;
+                }
+                double[] b = {nat[0] + dx, nat[1] + dy, nat[2] + dx, nat[3] + dy};
+                if (beyond(b, own) || !beside(b, drawn) || overlaps(b, REATTACH_EPS, blocks)
+                    || overlaps(b, LabelPlate.PAD + REATTACH_EPS, otherHeads) || plateMeetsLine(b, otherLines)
+                    || !nearerOwn(b, drawn, otherLines)) {
+                    continue;
+                }
+                return new double[] {dx, dy};
+            }
+            return null;
+        }
+
+        /// The edge's own drawn pieces {x1, y1, x2, y2, width}: each of its `own` lines less the
+        /// intervals {@link LabelPlate#gap} will cut out around the ink of the labels of EARLIER
+        /// edges (the same rule: an ink box the stroke reaches at {@link LabelPlate#ACTIVE_REACH}
+        /// times its width cuts the line where it runs through that box grown by
+        /// {@link LabelPlate#PAD} plus the reach; pieces under 0.001 px dropped).
+        static List<double[]> drawnPieces(List<double[]> own, List<PlacedLabel> placed, int edge) {
+            List<double[]> inks = new ArrayList<>();
+            for (PlacedLabel q : placed) {
+                if (q.job.edge() < edge && q.math == null && q.ink != null) {
+                    inks.add(q.ink);
+                }
+            }
+            List<double[]> out = new ArrayList<>();
+            for (double[] l : own) {
+                double reach = strokeReach(l[4]);
+                List<double[]> keep = new ArrayList<>();
+                keep.add(new double[] {0, 1});
+                for (double[] ink : inks) {
+                    if (clip(l, ink[0] - reach, ink[1] - reach, ink[2] + reach, ink[3] + reach) == null) {
+                        continue;
+                    }
+                    double g = LabelPlate.PAD + reach;
+                    double[] c = clip(l, ink[0] - g, ink[1] - g, ink[2] + g, ink[3] + g);
+                    if (c == null) {
+                        continue;
+                    }
+                    List<double[]> next = new ArrayList<>();
+                    for (double[] k : keep) {
+                        if (c[1] <= k[0] || c[0] >= k[1]) {
+                            next.add(k);
+                            continue;
+                        }
+                        if (c[0] > k[0]) {
+                            next.add(new double[] {k[0], c[0]});
+                        }
+                        if (c[1] < k[1]) {
+                            next.add(new double[] {c[1], k[1]});
+                        }
+                    }
+                    keep = next;
+                }
+                double dx = l[2] - l[0];
+                double dy = l[3] - l[1];
+                double len = Math.hypot(dx, dy);
+                for (double[] k : keep) {
+                    if ((k[1] - k[0]) * len > 1e-3) {
+                        out.add(new double[] {l[0] + dx * k[0], l[1] + dy * k[0], l[0] + dx * k[1],
+                            l[1] + dy * k[1], l[4]});
+                    }
+                }
+            }
+            return out;
+        }
+
+        /// "Beyond its target's near edge": the box lies wholly past the side its edge enters (TOP:
+        /// its top is below the target's top; LEFT: its left is right of the target's left).
+        static boolean beyond(double[] box, LabelEdge own) {
+            return own.entry() == Entry.TOP ? box[1] > own.near() : box[0] > own.near();
+        }
+
+        /// "Beside its own edge": the box grown by {@link #BESIDE_REACH} on every side meets
+        /// (touching counts) one of the edge's drawn pieces, i.e. the box is within BESIDE_REACH of
+        /// its own visible line in the max-norm.
+        static boolean beside(double[] box, List<double[]> drawn) {
+            for (double[] s : drawn) {
+                if (clip(s, box[0] - BESIDE_REACH, box[1] - BESIDE_REACH, box[2] + BESIDE_REACH,
+                    box[3] + BESIDE_REACH) != null) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// True iff the box's plate (box + {@link LabelPlate#PAD}) is reached by one of `lines`: the
+        /// segment meets the plate grown by its stroke's reach plus {@link #REATTACH_EPS}.
+        private static boolean plateMeetsLine(double[] b, List<double[]> lines) {
+            for (double[] l : lines) {
+                double g = LabelPlate.PAD + strokeReach(l[4]) + REATTACH_EPS;
+                if (clip(l, b[0] - g, b[1] - g, b[2] + g, b[3] + g) != null) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// True iff the box is strictly nearer its own drawn line than any of `others`, in BOTH the
+        /// Euclidean and the max-norm distance, and no other line crosses the straight segment from
+        /// the box's nearest point to the nearest point of its own line ("no line between").
+        private static boolean nearerOwn(double[] b, List<double[]> drawn, List<double[]> others) {
+            double ownL2 = Double.POSITIVE_INFINITY;
+            double ownMax = Double.POSITIVE_INFINITY;
+            double[] near = null;
+            for (double[] s : drawn) {
+                double[] d2 = distance(b, s, false);
+                if (d2[0] < ownL2) {
+                    ownL2 = d2[0];
+                    near = new double[] {s[0] + (s[2] - s[0]) * d2[1], s[1] + (s[3] - s[1]) * d2[1]};
+                }
+                ownMax = Math.min(ownMax, distance(b, s, true)[0]);
+            }
+            for (double[] o : others) {
+                if (distance(b, o, false)[0] <= ownL2 || distance(b, o, true)[0] <= ownMax) {
+                    return false;
+                }
+            }
+            if (ownL2 > 0 && near != null) {
+                double qx = Math.max(b[0], Math.min(near[0], b[2]));
+                double qy = Math.max(b[1], Math.min(near[1], b[3]));
+                for (double[] o : others) {
+                    if (segmentsMeet(qx, qy, near[0], near[1], o[0], o[1], o[2], o[3])) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        /// {distance, t}: the least distance (max-norm when `maxNorm`, else Euclidean) from box `b`
+        /// to segment `s`, and the segment parameter t where it is reached (0 when they meet). The
+        /// distance from a moving point to a box is convex along a segment, so a ternary search
+        /// finds it.
+        private static double[] distance(double[] b, double[] s, boolean maxNorm) {
+            double[] in = clip(s, b[0], b[1], b[2], b[3]);
+            if (in != null) {
+                return new double[] {0, in[0]};
+            }
+            double lo = 0;
+            double hi = 1;
+            for (int i = 0; i < 100; i++) {
+                double m1 = lo + (hi - lo) / 3;
+                double m2 = hi - (hi - lo) / 3;
+                if (pointToBox(b, s, m1, maxNorm) <= pointToBox(b, s, m2, maxNorm)) {
+                    hi = m2;
+                } else {
+                    lo = m1;
+                }
+            }
+            double t = (lo + hi) / 2;
+            return new double[] {pointToBox(b, s, t, maxNorm), t};
+        }
+
+        private static double pointToBox(double[] b, double[] s, double t, boolean maxNorm) {
+            double x = s[0] + (s[2] - s[0]) * t;
+            double y = s[1] + (s[3] - s[1]) * t;
+            double dx = Math.max(0, Math.max(b[0] - x, x - b[2]));
+            double dy = Math.max(0, Math.max(b[1] - y, y - b[3]));
+            return maxNorm ? Math.max(dx, dy) : Math.hypot(dx, dy);
+        }
+
+        /// True iff segments (ax,ay)-(bx,by) and (cx,cy)-(dx,dy) meet (touching counts).
+        private static boolean segmentsMeet(double ax, double ay, double bx, double by,
+                                            double cx, double cy, double dx, double dy) {
+            double d1 = cross(cx, cy, dx, dy, ax, ay);
+            double d2 = cross(cx, cy, dx, dy, bx, by);
+            double d3 = cross(ax, ay, bx, by, cx, cy);
+            double d4 = cross(ax, ay, bx, by, dx, dy);
+            if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+                return true;
+            }
+            return (d1 == 0 && within(cx, cy, dx, dy, ax, ay)) || (d2 == 0 && within(cx, cy, dx, dy, bx, by))
+                || (d3 == 0 && within(ax, ay, bx, by, cx, cy)) || (d4 == 0 && within(ax, ay, bx, by, dx, dy));
+        }
+
+        private static double cross(double ax, double ay, double bx, double by, double px, double py) {
+            return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+        }
+
+        private static boolean within(double ax, double ay, double bx, double by, double px, double py) {
+            return Math.min(ax, bx) <= px && px <= Math.max(ax, bx) && Math.min(ay, by) <= py
+                && py <= Math.max(ay, by);
+        }
+
+        private static List<double[]> inWindow(List<double[]> boxes, double[] w) {
+            List<double[]> out = new ArrayList<>();
+            for (double[] o : boxes) {
+                if (w[0] < o[2] && o[0] < w[2] && w[1] < o[3] && o[1] < w[3]) {
+                    out.add(o);
+                }
+            }
+            return out;
+        }
+
+        /// True iff box `b` grown by `grow` overlaps any of `others` in both axes (touching is clear).
+        private static boolean overlaps(double[] b, double grow, List<double[]> others) {
+            for (double[] o : others) {
+                if (b[0] - grow < o[2] && o[0] < b[2] + grow && b[1] - grow < o[3] && o[1] < b[3] + grow) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// How far a stroke of width `width` reaches from its centre line in the widest frame state
+        /// (half of {@link LabelPlate#ACTIVE_REACH} times the width; the rule of {@link LabelPlate#gap}).
+        private static double strokeReach(double width) {
+            return Math.max(0, width) * LabelPlate.ACTIVE_REACH / 2;
+        }
+
+        /// The parameter interval [t0, t1] of segment `s` ({x1, y1, x2, y2, ...}) inside the closed
+        /// rectangle [rx0, rx1] x [ry0, ry1], or null when it misses (Liang-Barsky clip).
+        static double[] clip(double[] s, double rx0, double ry0, double rx1, double ry1) {
+            double dx = s[2] - s[0];
+            double dy = s[3] - s[1];
+            double[] p = {-dx, dx, -dy, dy};
+            double[] q = {s[0] - rx0, rx1 - s[0], s[1] - ry0, ry1 - s[1]};
+            double t0 = 0;
+            double t1 = 1;
+            for (int i = 0; i < 4; i++) {
+                if (p[i] == 0) {
+                    if (q[i] < 0) {
+                        return null;   // parallel to this slab and outside it
+                    }
+                } else {
+                    double t = q[i] / p[i];
+                    if (p[i] < 0) {
+                        t0 = Math.max(t0, t);
+                    } else {
+                        t1 = Math.min(t1, t);
+                    }
+                    if (t0 > t1) {
+                        return null;
+                    }
+                }
+            }
+            return Double.isFinite(t0) && Double.isFinite(t1) ? new double[] {t0, t1} : null;
         }
     }
 
@@ -1070,8 +1579,9 @@ public final class FlowchartLayout {
                     tgt.add(new Path(bd, e.stroke()));
                 }
                 // Edge label (M1.2): beside the lane's vertical run (the canvas was widened for it).
+                // A back-edge label keeps its placement (no LabelEdge: plan 8657189c).
                 edgeLabel(anchored, labelJobs, new EdgeLabelJob(ei, tgt, e.label(), laneX,
-                    (sy + ty) / 2 + EDGE_LABEL_SIZE * 0.35, false, v, fc.textColor()),
+                    (sy + ty) / 2 + EDGE_LABEL_SIZE * 0.35, false, v, fc.textColor(), null),
                     canvasW, labelDecollider, math, shapes);
             } else {
                 int[] chain = rt.chain.get(ei);
@@ -1113,9 +1623,11 @@ public final class FlowchartLayout {
                             lblAy = (sBottom + dTop) / 2;
                         }
                         // Edge label (M1.2): on the OUTSIDE of the edge at its midpoint — a right-going
-                        // edge's label sits right of the line, a left-going one's left of it.
+                        // edge's label sits right of the line, a left-going one's left of it. Plan
+                        // 8657189c: a straight forward edge enters its target's top.
                         edgeLabel(anchored, labelJobs, new EdgeLabelJob(ei, tgt, e.label(), lblAx,
-                            lblAy + EDGE_LABEL_SIZE * 0.35, dx < 0, v, fc.textColor()),
+                            lblAy + EDGE_LABEL_SIZE * 0.35, dx < 0, v, fc.textColor(),
+                            new LabelEdge(Entry.TOP, dTop)),
                             canvasW, labelDecollider, math, shapes);
                     }
                     // else: degenerate anchor pair — skip (never emit NaN geometry). The (possibly
@@ -1141,7 +1653,8 @@ public final class FlowchartLayout {
                     emitPolyline(tgt, xs, ys, e.style(), e.arrow(), e.stroke(), e.width());
                     // Edge label anchors on the FIRST segment's midpoint (outside rule + clamp, as today).
                     edgeLabel(anchored, labelJobs, new EdgeLabelJob(ei, tgt, e.label(), (xs[0] + xs[1]) / 2,
-                        (ys[0] + ys[1]) / 2 + EDGE_LABEL_SIZE * 0.35, (xs[1] - xs[0]) < 0, v, fc.textColor()),
+                        (ys[0] + ys[1]) / 2 + EDGE_LABEL_SIZE * 0.35, (xs[1] - xs[0]) < 0, v, fc.textColor(),
+                        null),
                         canvasW, labelDecollider, math, shapes);
                 }
             }
@@ -1153,7 +1666,7 @@ public final class FlowchartLayout {
             }
         }
         if (anchored) {
-            emitEdgeLabels(shapes, edgeGroups, labelJobs, canvasW, labelDecollider, math);
+            emitEdgeLabels(shapes, edgeGroups, labelJobs, canvasW, canvasH, labelDecollider, math);
             for (int ei = 0; ei < edgeGroups.size(); ei++) {
                 shapes.add(new Group(edgeAnchors.get(ei), edgeGroups.get(ei)));
             }
@@ -1604,8 +2117,9 @@ public final class FlowchartLayout {
                     tgt.add(new Path(bd, e.stroke()));
                 }
                 // Edge label: just below the lane's horizontal run (the canvas was grown for it).
+                // A back-edge label keeps its placement (no LabelEdge: plan 8657189c).
                 edgeLabel(anchored, labelJobs, new EdgeLabelJob(ei, tgt, e.label(), (sx + tx) / 2,
-                    laneY + EDGE_LABEL_GAP + EDGE_LABEL_SIZE * 0.7, false, v, textColor),
+                    laneY + EDGE_LABEL_GAP + EDGE_LABEL_SIZE * 0.7, false, v, textColor, null),
                     canvasW, labelDecollider, math, shapes);
             } else {
                 int[] chain = rt.chain.get(ei);
@@ -1650,7 +2164,8 @@ public final class FlowchartLayout {
                             ? (sy + endY) / 2 + EDGE_LABEL_GAP + EDGE_LABEL_SIZE * 0.7
                             : (sy + endY) / 2 - EDGE_LABEL_GAP - EDGE_LABEL_SIZE * 0.35;
                         edgeLabel(anchored, labelJobs, new EdgeLabelJob(ei, tgt, e.label(), (sx + endX) / 2,
-                            lblY, false, v, textColor), canvasW, labelDecollider, math, shapes);
+                            lblY, false, v, textColor, new LabelEdge(Entry.LEFT, tx)),
+                            canvasW, labelDecollider, math, shapes);
                     }
                     // else degenerate — skip; the (possibly empty) group still emits so seq stays aligned.
                 } else {
@@ -1673,7 +2188,8 @@ public final class FlowchartLayout {
                         ? (ys[0] + ys[1]) / 2 + EDGE_LABEL_GAP + EDGE_LABEL_SIZE * 0.7
                         : (ys[0] + ys[1]) / 2 - EDGE_LABEL_GAP - EDGE_LABEL_SIZE * 0.35;
                     edgeLabel(anchored, labelJobs, new EdgeLabelJob(ei, tgt, e.label(), (xs[0] + xs[1]) / 2,
-                        lblY, false, v, textColor), canvasW, labelDecollider, math, shapes);
+                        lblY, false, v, textColor, null),
+                        canvasW, labelDecollider, math, shapes);
                 }
             }
             if (anchored) {
@@ -1684,7 +2200,7 @@ public final class FlowchartLayout {
             }
         }
         if (anchored) {
-            emitEdgeLabels(shapes, edgeGroups, labelJobs, canvasW, labelDecollider, math);
+            emitEdgeLabels(shapes, edgeGroups, labelJobs, canvasW, canvasH, labelDecollider, math);
             for (int ei = 0; ei < edgeGroups.size(); ei++) {
                 shapes.add(new Group(edgeAnchors.get(ei), edgeGroups.get(ei)));
             }

@@ -27,6 +27,20 @@ committed (dates added 2026-10-13 from the file's history); the entries are not 
   renderer that answers differently from call to call. A
   label that fits is unchanged byte for byte. Thin-slice leader labels and legend rows still never
   use math; tests pin that.
+- *2026-11-21.* **A flowchart edge label left away from its edge is moved back beside it (plan
+  8657189c).** Labels are still placed exactly as before, convergent-label fan-down included. A
+  new pass then looks only at labels on straight forward edges (top-down or left-right, one layer
+  apart) that placement left detached: past the side of the target node the edge enters, or more
+  than 10 px from their own edge's drawn line (a dotted edge's dashes). Such a label moves to the
+  nearest place, on a 5 px grid up to 60 px up or down and 140 px sideways, that is in the canvas,
+  within 10 px of its own drawn line, not past that side of its target, clear of every other
+  label (with the plate's 2 px), node and arrowhead, reached by no other edge's line, and strictly
+  nearer its own line than any other edge's line with none between. With no such place it stays
+  where it was. In the lane-live-acceptance flowchart `stop or removal unknown` moves from under
+  `cancel-unconfirmed` to over its own line between `stop and removal confirmed` and its target.
+  Back-edge and long-edge labels, math labels, and labels of convergent fans (a target with more
+  than one label) are never moved, so convergent fans are unchanged; a canvas that had grown only
+  for a moved label shrinks back. No golden or showcase diagram changes.
 - *2026-11-21.* **Chart axis ticks stay finite, distinct and in the domain (plan ac536457).** An
   axis over a very large or very small domain used to print wrong ticks as success: `[0, 1e20]`
   gave 1001 ticks with 2 distinct values, `[1e20, 2e20]` gave 1001 identical ticks all below the
