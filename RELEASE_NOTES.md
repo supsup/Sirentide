@@ -29,6 +29,27 @@ committed (dates added 2026-10-13 from the file's history); the entries are not 
   against a copy of the old algorithm pins; no golden SVG changes. Outside that region the old code
   rounded imprecisely, and a sound old output can change: `[1e15, 1e15 + 2]` gave ticks at 0, 0.375,
   1, 1.625 and 2 above 1e15 and now gives 0, 0.5, 1, 1.5 and 2 (pinned by a test).
+- *2026-11-21.* **An activation bar no reply closes ends at its last message (plan bdd2b2a8).**
+  A sequence call with no matching reply used to keep its callee's activation bar open to the
+  bottom of the diagram, so that actor read as busy until the end (the Git, Launcher and Store
+  bars of the lane-live-acceptance diagram). Now such a bar, opened by another actor's call, ends
+  at the row of the last message, at or after its own call, in which its actor is the sender or
+  the receiver, self-messages included. When that message is the call itself (the actor never
+  appears again), the bar is a short stub below the call row, 10 units tall: 2 less than the
+  space a frame leaves below its last message, so the stub ends inside any enclosing frame and
+  frames do not change. A bar opened by an unreplied self-call ends where that self-message's
+  hook returns to the lifeline, whatever the actor does later. No bar outlives its lifeline:
+  every bar, replied or not, stops at its actor's lifeline end (a destroyed participant's `X`),
+  and a bar that would start there or lower is not drawn. A bar closed by a reply above any
+  destroy keeps its height. Its NESTING OFFSET can change: the nesting depth of every bar is now
+  counted from the final ends, so when an older unreplied bar of the same actor now ends above
+  a later bar's start, it no longer counts, and the later bar, reply-closed ones included, moves
+  left by one nesting offset into the freed slot. Measured by a reviewer: a self-call A to A,
+  then B calls A and A replies to B; the reply-closed bar keeps y 129 and height 34, and its x
+  moves from 46 to 42. Diagrams with an unreplied call therefore bake differently in those
+  bars' heights and, where a slot is freed, in the horizontal position of the bars after them
+  (the `sequence`, `sequence-blocks` and `sequence-notes` goldens and the showcase page moved;
+  their frames are unchanged).
 - *2026-11-21.* **Label and coordinate formatters no longer saturate through `long` for huge values**
   (plan 55246f8b). Fourteen formatters printed a whole value through a `(long)` cast, most of them
   after rounding through `Math.round` to three decimals (FontMetrics to two). Both saturate, so a
