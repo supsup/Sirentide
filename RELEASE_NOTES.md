@@ -22,8 +22,9 @@ committed (dates added 2026-10-13 from the file's history); the entries are not 
   label (ellipsized as before). The fallback is named by the pie's own caveat on the diagnostics
   result, beside the thin-slice drop caveat, in one message when both occur (not as a fragment-guard
   failure: the fragment passed the guard and only did not fit). The caveat reports the decisions the
-  bake's own layout recorded, so the renderer is called once per label and the caveat always
-  describes the returned SVG, even for a renderer that answers differently from call to call. A
+  bake's own layout recorded, so each label is measured once (one renderer call per `$...$` run in
+  it, never a second measurement) and the caveat always describes the returned SVG, even for a
+  renderer that answers differently from call to call. A
   label that fits is unchanged byte for byte. Thin-slice leader labels and legend rows still never
   use math; tests pin that.
 - *2026-11-21.* **An activation bar no reply closes ends at its last message (plan bdd2b2a8).**

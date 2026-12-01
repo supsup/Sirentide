@@ -93,8 +93,9 @@ public final class PieLayout {
     /// slice's math label as the plain label: the slice's original label is appended to
     /// `mathFallbacks` (when non-null) at the moment the layout takes the fallback, in slice order
     /// (plan 262a35f4, Sirentide 1509 and 1519). `renderWithDiagnostics` reports exactly this list,
-    /// so its caveat describes the bake that was returned: the renderer is called once per label,
-    /// never a second time to replay the decision, and no second copy of the geometry exists to drift.
+    /// so its caveat describes the bake that was returned: each label is measured ONCE (one renderer
+    /// call per `$...$` run in it), never a second time to replay the decision, and no second copy of
+    /// the geometry exists to drift (wording per Lattice 1553).
     /// The returned layout is identical whether or not a list is passed.
     public static LaidOut layout(Pie pie, MathFragmentRenderer math, List<String> mathFallbacks) {
         // Legend mode is a wholly separate layout path (left key + shifted, label-suppressed pie),
