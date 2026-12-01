@@ -14,6 +14,10 @@ added here as they land. Source-checkout jars now identify as 0.6.0 so they
 cannot be mistaken for the published 0.5.0 artifacts. Each entry carries the date its text was first
 committed (dates added 2026-10-13 from the file's history); the entries are not in date order.
 
+- *2026-12-01.* **Chart labels share the whole-value formatter (plan 87506dd5; d3d1d00b slice B).**
+  `XyChartLayout.num` now uses `NumberFormat.wholeUpToLong` for whole values, removing its duplicate
+  2^63 guard. Label text is unchanged: whole values below that magnitude keep long digits; values
+  at or beyond it and fractional labels keep `Double.toString`'s form.
 - *2026-11-21.* **Pie inside math labels fit the canvas (plan 262a35f4).** An inline `$...$` label
   in a comfortable pie slice used to be emitted at its full measured width with no fit, so a wide or
   tall typeset fragment could run off the viewBox (a 500 px fragment gave `translate(-130 ...)` in a
