@@ -1,6 +1,7 @@
 package com.sirentide.layout;
 
 import com.sirentide.contract.SirentideRole;
+import com.sirentide.emit.NumberFormat;
 import com.sirentide.ir.Dynkin;
 import com.sirentide.ir.DynkinCartan;
 import java.util.ArrayList;
@@ -182,8 +183,8 @@ public final class DynkinDiagramLayout {
     /// the emitter re-formats every numeric it appends, but building the `d` here keeps Path opaque.
     private static String fmt(double v) {
         if (v == Math.rint(v) && !Double.isInfinite(v)) {
-            return Long.toString((long) v);
+            return NumberFormat.wholeUpToLong(v);
         }
-        return Double.toString(Math.round(v * 1000.0) / 1000.0);
+        return Double.toString(NumberFormat.round3(v));
     }
 }
