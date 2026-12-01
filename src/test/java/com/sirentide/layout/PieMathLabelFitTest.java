@@ -91,15 +91,57 @@ class PieMathLabelFitTest {
 
     private record Armed(LaidOut laid, List<String> unfit) {}
 
-    /// Lays out and replays: the layout result plus the labels the pie's own replay names. Also
-    /// asserts the replay agrees with the layout: it names the label exactly when no MathBox was drawn.
+    /// Lays out ONCE and returns the layout plus the fallbacks that same layout recorded (Sirentide
+    /// 1509 and 1519: no replay). Asserts the record matches the drawing: a math slice is either
+    /// drawn as a MathBox or recorded as a fallback, and the recording layout draws exactly what the
+    /// plain entry point draws.
     private static Armed layoutArmed(Pie pie, MathFragmentRenderer math) {
-        LaidOut l = PieLayout.layout(pie, math);
-        List<String> unfit = PieLayout.mathLabelsThatDoNotFit(pie, math);
+        List<String> unfit = new ArrayList<>();
+        LaidOut l = PieLayout.layout(pie, math, unfit);
         long mathSlices = pie.slices().stream().filter(x -> MathLabel.hasMath(x.label())).count();
         assertEquals(mathSlices - unfit.size(), mathBoxes(l).size(),
-            "replay and layout agree: every math slice is either drawn as a MathBox or named as unfit");
+            "record and drawing agree: every math slice is either drawn as a MathBox or recorded as unfit");
+        assertEquals(PieLayout.layout(pie, math), l, "recording does not change the layout");
         return new Armed(l, unfit);
+    }
+
+    /// A renderer whose fragment width changes from call to call (Lattice's probe in 1509): the
+    /// public seam promises no stability, so a second measurement could describe another render.
+    private static final class Changing implements MathFragmentRenderer {
+        final double[] widths;
+        final AtomicInteger calls = new AtomicInteger();
+
+        Changing(double... widths) {
+            this.widths = widths;
+        }
+
+        @Override
+        public Optional<MathFragment> render(String latex, double fontSizePx) {
+            int i = calls.getAndIncrement();
+            double w = widths[Math.min(i, widths.length - 1)];
+            return Optional.of(new MathFragment(
+                "<rect width=\"" + w + "\" height=\"11\" y=\"-9\"/>", w, 9, 2));
+        }
+    }
+
+    @Test
+    void aNarrowFirstRenderIsEmittedAndNotNamedEvenIfALaterCallWouldBeWide() {
+        Changing r = new Changing(20, 500);
+        RenderResult res = Sirentide.renderWithDiagnostics("pie\n  \"$x$\" : 1\n", r);
+        assertEquals(1, r.calls.get(), "the renderer is called once: no second measurement");
+        assertTrue(res.svg().contains("<rect width=\"20.0\""), "the narrow math was emitted: " + res.svg());
+        assertEquals(Outcome.OK, res.diagnostics().outcome());
+        assertEquals("", res.diagnostics().detail(), "no fallback is claimed for a label baked as math");
+    }
+
+    @Test
+    void aWideFirstRenderFallsBackAndIsNamedEvenIfALaterCallWouldBeNarrow() {
+        Changing r = new Changing(500, 20);
+        RenderResult res = Sirentide.renderWithDiagnostics("pie\n  \"$x$\" : 1\n", r);
+        assertEquals(1, r.calls.get(), "the renderer is called once: no second measurement");
+        assertFalse(res.svg().contains("<rect width="), "no math fragment was emitted: " + res.svg());
+        assertEquals("pie math-label fallback: $x$", res.diagnostics().detail(),
+            "the fallback the bake took is named");
     }
 
     @Test
@@ -242,6 +284,8 @@ class PieMathLabelFitTest {
             Sirentide.renderWithDiagnostics("pie\n  \"Plain\" : 1\n", new Stub(500, 10, 0)).diagnostics());
         assertEquals("", Sirentide.renderWithDiagnostics(dsl, fits).diagnostics().detail(),
             "a fitting math label adds no caveat");
-        assertEquals(List.of(), PieLayout.mathLabelsThatDoNotFit(single("$x$"), null), "null renderer: empty");
+        List<String> recorded = new ArrayList<>();
+        PieLayout.layout(single("$x$"), null, recorded);
+        assertEquals(List.of(), recorded, "null renderer: nothing recorded");
     }
 }

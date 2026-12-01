@@ -305,7 +305,10 @@ public final class Sirentide {
             // BEFORE the stage advances, same as renderWithDiagnostics.
             com.sirentide.parse.LabelMarkup.validate(ir, config);
             stage = STAGE_LAYOUT;
-            LaidOut laid = layout(ir, math);
+            // The pie's math-label fallbacks are recorded by THIS layout, the one the frames are
+            // baked from, and reported as they are (Sirentide 1509 and 1519).
+            java.util.List<String> pieMathFallbacks = new java.util.ArrayList<>();
+            LaidOut laid = layout(ir, math, pieMathFallbacks);
             laid = com.sirentide.layout.CaptionLayout.withCaption(laid, config.caption());
             stage = STAGE_EMIT;
             com.sirentide.a11y.A11y a11y =
@@ -359,7 +362,7 @@ public final class Sirentide {
                             consumerBudget.maxUtf8Bytes());
                     }
                 }
-                return new FramesResult(java.util.List.of(base), successfulDiagnostics(ir, dsl, math,
+                return new FramesResult(java.util.List.of(base), successfulDiagnostics(ir, dsl, math, pieMathFallbacks,
                         "Rendered successfully (single frame — the diagram has no play-through steps)."));
             }
             if (consumerBudget != null && seqs.size() > consumerBudget.maxFrames()) {
@@ -425,7 +428,7 @@ public final class Sirentide {
                 frames.add(svg);
             }
             return new FramesResult(java.util.List.copyOf(frames),
-                successfulDiagnostics(ir, dsl, math, "Rendered successfully."));
+                successfulDiagnostics(ir, dsl, math, pieMathFallbacks, "Rendered successfully."));
         } catch (RuntimeException | StackOverflowError e) {
             // Mirror renderFrames' last-resort guard EXACTLY (a single frame == the guarded static
             // render — which may be a healthy SVG when only the emphasis pass failed), and classify
@@ -563,7 +566,10 @@ public final class Sirentide {
             // BEFORE the stage advances: a throw must classify at STAGE_PARSE, not layout.
             com.sirentide.parse.LabelMarkup.validate(ir, config);
             stage = STAGE_LAYOUT;
-            LaidOut laid = layout(ir, math);
+            // The pie's math-label fallbacks are recorded by THIS layout, the one `svg` is emitted
+            // from, and reported as they are (Sirentide 1509 and 1519): no second measurement.
+            java.util.List<String> pieMathFallbacks = new java.util.ArrayList<>();
+            LaidOut laid = layout(ir, math, pieMathFallbacks);
             laid = com.sirentide.layout.CaptionLayout.withCaption(laid, config.caption());
             stage = STAGE_EMIT;
             // Thread the a11y payload + config theme/title exactly as render() does, so
@@ -613,7 +619,7 @@ public final class Sirentide {
             if (emptied != null) {
                 return new RenderResult(svg, emptied);
             }
-            Diagnostics ok = successfulDiagnostics(ir, dsl, math, "Rendered successfully.");
+            Diagnostics ok = successfulDiagnostics(ir, dsl, math, pieMathFallbacks, "Rendered successfully.");
             if (options.lintOverlap()) {
                 ok = withOverlapLint(ok, laid);
             }
@@ -635,8 +641,9 @@ public final class Sirentide {
     /// their own outcome/detail instead of being softened into an OK caveat. The base message lets
     /// a clean single-frame deck retain its existing explanation without changing static messages.
     private static Diagnostics successfulDiagnostics(Diagram ir, String dsl,
-            com.sirentide.api.MathFragmentRenderer math, String baseMessage) {
-        Diagnostics ok = labelDropCaveat(ir, math);
+            com.sirentide.api.MathFragmentRenderer math, java.util.List<String> pieMathFallbacks,
+            String baseMessage) {
+        Diagnostics ok = labelDropCaveat(ir, math, pieMathFallbacks);
         if (ok == null) {
             ok = new Diagnostics(Outcome.OK, STAGE_EMIT, baseMessage, -1, "");
         }
@@ -1046,7 +1053,14 @@ public final class Sirentide {
     /// ellipsized, raw-text ones are (it routes on it without typesetting again; see
     /// categoryLabelLosses). The pie replay does not: its thin-slice outside labels are
     /// ellipsized as plain text with or without a renderer.
-    private static Diagnostics labelDropCaveat(Diagram ir, com.sirentide.api.MathFragmentRenderer math) {
+    ///
+    /// `pieMathFallbacks` is the list the bake's own pie layout recorded (plan 262a35f4, Sirentide
+    /// 1509 and 1519): the labels whose math it baked as plain text, in slice order. It is reported
+    /// as it is, never re-derived: a second measurement could get a different fragment from the
+    /// renderer, and a second copy of the geometry could round differently, and either would make the
+    /// caveat describe a bake that did not happen.
+    private static Diagnostics labelDropCaveat(Diagram ir, com.sirentide.api.MathFragmentRenderer math,
+                                               java.util.List<String> pieMathFallbacks) {
         if (ir instanceof com.sirentide.ir.XyChart chart) {
             return xyLabelCaveat(chart, math);
         }
@@ -1054,7 +1068,7 @@ public final class Sirentide {
             return null;
         }
         java.util.List<String> dropped = com.sirentide.layout.PieLayout.droppedOutsideLabels(pie);
-        java.util.List<String> unfit = com.sirentide.layout.PieLayout.mathLabelsThatDoNotFit(pie, math);
+        java.util.List<String> unfit = pieMathFallbacks == null ? java.util.List.of() : pieMathFallbacks;
         if (dropped.isEmpty() && unfit.isEmpty()) {
             return null;
         }
@@ -1141,10 +1155,19 @@ public final class Sirentide {
     /// `layout`, never a RENDER_BUG. Save-and-restore scoping keeps a re-entrant
     /// {@link MathFragmentRenderer} callback's nested bake from clobbering this one's budget.
     private static LaidOut layout(Diagram ir, com.sirentide.api.MathFragmentRenderer math) {
+        return layout(ir, math, null);
+    }
+
+    /// As {@link #layout(Diagram, MathFragmentRenderer)}, and collects the pie's math-label
+    /// fallback decisions into `pieMathFallbacks` (when non-null) as the layout makes them (plan
+    /// 262a35f4, Sirentide 1509 and 1519). The diagnostics paths pass a list and report it, so the
+    /// caveat names exactly the labels the returned bake fell back on.
+    private static LaidOut layout(Diagram ir, com.sirentide.api.MathFragmentRenderer math,
+                                  java.util.List<String> pieMathFallbacks) {
         com.sirentide.layout.LayoutWorkBudget.Scope displaced =
             com.sirentide.layout.LayoutWorkBudget.enterLayout();
         try {
-            return dispatchLayout(ir, math);
+            return dispatchLayout(ir, math, pieMathFallbacks);
         } finally {
             com.sirentide.layout.LayoutWorkBudget.exitLayout(displaced);
         }
@@ -1152,9 +1175,10 @@ public final class Sirentide {
 
     /// The dispatch itself, budget-free — see {@link #layout(Diagram, MathFragmentRenderer)} for the
     /// scoping. Split out so the arm/disarm bracket cannot be accidentally bypassed by a new case.
-    private static LaidOut dispatchLayout(Diagram ir, com.sirentide.api.MathFragmentRenderer math) {
+    private static LaidOut dispatchLayout(Diagram ir, com.sirentide.api.MathFragmentRenderer math,
+                                          java.util.List<String> pieMathFallbacks) {
         return switch (ir) {
-            case Pie pie -> PieLayout.layout(pie, math);
+            case Pie pie -> PieLayout.layout(pie, math, pieMathFallbacks);
             case XyChart chart -> XyChartLayout.layout(chart, math);
             case Timeline tl -> TimelineLayout.layout(tl, math);
             case Gantt gantt -> GanttLayout.layout(gantt, math);

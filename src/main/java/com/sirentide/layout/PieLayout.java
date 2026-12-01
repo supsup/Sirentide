@@ -85,6 +85,17 @@ public final class PieLayout {
     /// leader-spread label is ellipsized to sub-pixel room, a legend row concatenates label+value) —
     /// a `$…$` there degrades to its raw source, never throws.
     public static LaidOut layout(Pie pie, MathFragmentRenderer math) {
+        return layout(pie, math, null);
+    }
+
+    /// As {@link #layout(Pie, MathFragmentRenderer)}, and RECORDS each decision to bake a comfortable
+    /// slice's math label as the plain label: the slice's original label is appended to
+    /// `mathFallbacks` (when non-null) at the moment the layout takes the fallback, in slice order
+    /// (plan 262a35f4, Sirentide 1509 and 1519). `renderWithDiagnostics` reports exactly this list,
+    /// so its caveat describes the bake that was returned: the renderer is called once per label,
+    /// never a second time to replay the decision, and no second copy of the geometry exists to drift.
+    /// The returned layout is identical whether or not a list is passed.
+    public static LaidOut layout(Pie pie, MathFragmentRenderer math, List<String> mathFallbacks) {
         // Legend mode is a wholly separate layout path (left key + shifted, label-suppressed pie),
         // kept apart so the bare-pie path below stays byte-for-byte identical to before.
         if (pie.legend()) {
@@ -146,8 +157,11 @@ public final class PieLayout {
                     } else {
                         // Plan 262a35f4: the composite would leave the canvas (or exceed the room a
                         // plain inside label gets) — fall back to the plain label, ellipsized as
-                        // today. {@link #mathLabelsThatDoNotFit} REPLAYS this decision (same
-                        // {@link #mathFits}) so renderWithDiagnostics can name the label.
+                        // today, and RECORD the decision here, where it is made, so
+                        // renderWithDiagnostics names exactly the labels this bake fell back on.
+                        if (mathFallbacks != null) {
+                            mathFallbacks.add(rawLabel);
+                        }
                         placeLabel(sg, label, lx, ly, Colors.contrastFill(fill));
                     }
                 } else {
@@ -267,8 +281,11 @@ public final class PieLayout {
                 continue;
             }
             double sweep = (value / total) * 2 * Math.PI;
-            double mid = angle + sweep / 2;
-            angle += sweep;
+            // The SAME arithmetic as layout(): `angle + sweep / 2` can differ from it in the last
+            // bit, and a label on the drop boundary could then decide differently (Sirentide 1519).
+            double next = angle + sweep;
+            double mid = (angle + next) / 2;
+            angle = next;
             if (sweep >= THIN_SLICE) {
                 continue;   // comfortable slice → centred inside label, never dropped
             }
@@ -279,45 +296,6 @@ public final class PieLayout {
             }
         }
         return dropped;
-    }
-
-    /// The ORIGINAL labels of comfortable slices whose inside math label does not fit
-    /// ({@link #mathFits}) and therefore bakes as the plain label (plan 262a35f4). Replays the same
-    /// per-slice geometry as {@link #layout(Pie, MathFragmentRenderer)} (12 o'clock start, clockwise,
-    /// comfortable = {@link #THIN_SLICE} or wider, anchor at {@link #LABEL_RADIUS}), measures with the
-    /// same {@link MathLabel#measure} and decides with the SAME {@link #mathFits}, so it cannot
-    /// disagree with the layout. Empty for a null renderer, in legend mode, and when nothing falls back.
-    public static List<String> mathLabelsThatDoNotFit(Pie pie, MathFragmentRenderer math) {
-        List<String> out = new ArrayList<>();
-        if (math == null || pie.legend()) {
-            return out;
-        }
-        double total = pie.positiveTotal();
-        if (!(total > 0) || !Double.isFinite(total)) {
-            return out;
-        }
-        double cx = SIZE / 2;
-        double cy = SIZE / 2;
-        double angle = -Math.PI / 2;
-        for (Slice s : pie.slices()) {
-            double value = s.value();
-            if (value <= 0) {
-                continue;
-            }
-            double sweep = (value / total) * 2 * Math.PI;
-            double mid = angle + sweep / 2;
-            angle += sweep;
-            if (sweep < THIN_SLICE || !MathLabel.hasMath(s.label())) {
-                continue;
-            }
-            double lx = cx + LABEL_RADIUS * Math.cos(mid);
-            double ly = cy + LABEL_RADIUS * Math.sin(mid);
-            MathLabel.Measured mm = MathLabel.measure(s.label(), LABEL_SIZE, FONT, math);
-            if (!mathFits(mm, lx, ly + LABEL_SIZE * 0.35)) {
-                out.add(s.label());
-            }
-        }
-        return out;
     }
 
     /// Emit a CENTERED inside label as glyph paths — centred on the point (contrast-filled).
