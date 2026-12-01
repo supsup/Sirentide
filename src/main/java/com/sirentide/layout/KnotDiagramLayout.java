@@ -2,6 +2,7 @@ package com.sirentide.layout;
 
 import com.sirentide.api.MathFragmentRenderer;
 import com.sirentide.contract.SirentideRole;
+import com.sirentide.emit.NumberFormat;
 import com.sirentide.ir.Knot;
 import java.util.ArrayList;
 import java.util.List;
@@ -356,9 +357,9 @@ public final class KnotDiagramLayout {
         if (!Double.isFinite(v)) {
             return "0";
         }
-        double r = Math.round(v * 1000.0) / 1000.0;
+        double r = NumberFormat.round3(v);
         if (r == Math.rint(r) && !Double.isInfinite(r)) {
-            return Long.toString((long) r);
+            return NumberFormat.whole(r);
         }
         return Double.toString(r);
     }

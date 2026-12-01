@@ -1,6 +1,7 @@
 package com.sirentide.layout;
 
 import com.sirentide.contract.SirentideRole;
+import com.sirentide.emit.NumberFormat;
 import com.sirentide.ir.RootSystem;
 import java.util.ArrayList;
 import java.util.List;
@@ -99,9 +100,9 @@ public final class RootSystemLayout {
     }
 
     private static String fmt(double value) {
-        double rounded = Math.round(value * 1000.0) / 1000.0;
+        double rounded = NumberFormat.round3(value);
         return rounded == Math.rint(rounded)
-            ? Long.toString((long) rounded)
+            ? NumberFormat.whole(rounded)
             : Double.toString(rounded);
     }
 }
