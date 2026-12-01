@@ -120,7 +120,7 @@ class AxisScaleTest {
             // no float dust: step is 0.1 here, so each tick equals its 1-decimal rounding exactly
             assertEquals(Math.round(t * 10.0) / 10.0, t, 0.0, "tick carries float dust: " + t);
             // the documented [min, max] invariant holds for every tick
-            assertTrue(t >= a.min() - EPS && t <= a.max() + EPS, "tick outside [min,max]: " + t);
+            assertTrue(t >= a.min() && t <= a.max(), "tick outside [min,max]: " + t);
         }
         assertTrue(ticks.contains(0.3), "0.3 is a clean tick, not 0.30000000000000004: " + ticks);
         assertEquals(a.max(), ticks.get(ticks.size() - 1), EPS, "last tick == max, never exceeds it");

@@ -106,16 +106,56 @@ public final class AxisScale {
         // domain [0,0.7] yields 0.30000000000000004 and a last tick 0.7000000000000001 that both
         // renders as a garbled glyph label AND exceeds max (breaking the within-[min,max] invariant).
         // decimals = places needed to write `step` exactly (0.1→1, 0.05→2, 2→0); capped for pow safety.
-        int decimals = Math.min(12, Math.max(0, (int) Math.ceil(-Math.log10(step) - 1e-9)));
-        double pow = Math.pow(10, decimals);
+        // ac536457 (audit ST-03): the snap is only SAFE while the scaled value is an exactly
+        // representable integer (|x*pow| < 2^53) and the step's precision fits the 12-place cap.
+        // Beyond either, Math.round saturates to Long.MAX_VALUE (domain [0,1e20]) or rounds every tick
+        // to 0 (domain [0,1e-14]) and, with the loop breaking only on the UPPER bound, ran to 1001
+        // identical ticks. Outside the safe region the raw multiple of `step` is already as precise
+        // as a double can hold, so it is used as-is (clamped into the domain). Inside the snapping region
+        // every tick the old code emitted for a sound domain is emitted unchanged; outside it the old
+        // rounding was imprecise, so a sound old output can differ (Sirentide 1541: [1e15, 1e15 + 2] was
+        // 0, 0.375, 1, 1.625, 2 above 1e15 and is now 0, 0.5, 1, 1.5, 2).
+        int decimals = (int) Math.ceil(-Math.log10(step) - 1e-9);
+        boolean snap = decimals <= 12;
+        double pow = Math.pow(10, Math.max(0, decimals));
+        double tol = step * 1e-9;
+        double prev = Double.NEGATIVE_INFINITY;
         // Iterate on an integer index to avoid floating-point drift accumulating across the range.
         for (int k = 0; k <= 1000; k++) {
-            double tick = Math.round((start + k * step) * pow) / pow;   // snap to step precision
-            if (tick > max + step * 1e-9) {
+            double raw = start + k * step;
+            if (!Double.isFinite(raw)) {
                 break;
             }
+            double tick = raw;
+            boolean snapped = snap && Math.abs(raw * pow) < 9.0e15;
+            if (snapped) {
+                tick = Math.round(raw * pow) / pow;   // snap to step precision
+            }
+            if (tick > max + tol) {
+                break;
+            }
+            if (tick < min - tol) {
+                continue;   // below the domain (rounding at huge magnitude): never emit it
+            }
+            if (!snapped) {
+                tick = Math.min(Math.max(tick, min), max);
+            }
             // Snap away tiny -0.0 / floating dust so ticks format deterministically.
-            out.add(Math.abs(tick) < step * 1e-9 ? 0.0 : tick);
+            tick = Math.abs(tick) < tol ? 0.0 : tick;
+            // The domain is exact for what is EMITTED (Sirentide 1508). `tol` above only stops the
+            // loop and lets an unsnapped multiple be clamped; a snapped tick may still sit up to `tol`
+            // past an endpoint ([0, 0.69999999995] snaps its last multiple to 0.7), and the near-zero
+            // snap can turn the zero multiple into a value outside a domain that excludes zero
+            // ([-1e20, -1]). Both are dropped here, after rounding and normalization, so no later
+            // step can move an emitted tick out of [min, max]. A tick that was already inside the
+            // domain is untouched.
+            if (tick < min || tick > max) {
+                continue;
+            }
+            if (tick > prev) {   // strictly increasing: a step below the double spacing repeats a value
+                out.add(tick);
+                prev = tick;
+            }
         }
         if (out.isEmpty()) {
             out.add(min);
