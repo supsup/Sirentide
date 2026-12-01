@@ -104,4 +104,17 @@ class AxisScalePropertyTest {
         assertSound(0.0, 0.69999999995);
         assertSound(-1e20, -1.0);
     }
+
+    /// Sirentide 1517 (Confluence): the LOWER bound had the same gap. The first tick is a multiple at
+    /// or above min, but snapping it to the step's decimals can pull it just below a min that sits on
+    /// float dust: [0.7000000000000001, 1] emitted 0.7. Measured by the lead over 2,343,900 near-multiple
+    /// domains on the reviewed code: 19,818 had a tick below min, 601,445 one above max; 0 and 0 after.
+    @Test
+    void ticksStayAboveAnExactMinThatSitsOnFloatDust() {
+        double min = 0.7000000000000001;
+        List<Double> t = new AxisScale(min, 1.0).ticks();
+        assertTrue(t.stream().allMatch(v -> v >= min && v <= 1.0), "below min " + t);
+        assertTrue(!t.contains(0.7), "0.7 is below min and must not be emitted: " + t);
+        assertSound(min, 1.0);
+    }
 }
