@@ -351,9 +351,9 @@ public final class SvgEmitter {
                     + "intermediate to NaN/Infinity. Refusing to silently emit a zero-clamped diagram "
                     + "(SIR-04; DESIGN §6 loud-never-silent).");
         }
-        double r = Math.round(v * 1000.0) / 1000.0;
+        double r = NumberFormat.round3(v);
         return r == Math.rint(r)
-            ? Long.toString((long) r)
+            ? NumberFormat.whole(r)
             : Double.toString(r);
     }
 }

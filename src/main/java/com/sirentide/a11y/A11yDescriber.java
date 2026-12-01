@@ -1,5 +1,6 @@
 package com.sirentide.a11y;
 
+import com.sirentide.emit.NumberFormat;
 import com.sirentide.ir.ClassBox;
 import com.sirentide.ir.ClassDiagram;
 import com.sirentide.ir.ClassRelation;
@@ -1024,7 +1025,7 @@ public final class A11yDescriber {
         if (!Double.isFinite(v)) {
             return "0";
         }
-        double r = Math.round(v * 1000.0) / 1000.0;
-        return r == Math.rint(r) ? Long.toString((long) r) : Double.toString(r);
+        double r = NumberFormat.round3(v);
+        return r == Math.rint(r) ? NumberFormat.whole(r) : Double.toString(r);
     }
 }

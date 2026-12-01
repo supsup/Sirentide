@@ -1,6 +1,7 @@
 package com.sirentide.layout;
 
 import com.sirentide.api.MathFragmentRenderer;
+import com.sirentide.emit.NumberFormat;
 import com.sirentide.ir.StateDiagram;
 
 /// State-diagram layout: it does NOT re-implement graph layout — it drives {@link FlowchartLayout}'s
@@ -76,8 +77,8 @@ public final class StateDiagramLayout {
         if (!Double.isFinite(v)) {
             v = 0.0;
         }
-        double r = Math.round(v * 1000.0) / 1000.0;
-        return r == Math.rint(r) ? Long.toString((long) r) : Double.toString(r);
+        double r = NumberFormat.round3(v);
+        return r == Math.rint(r) ? NumberFormat.whole(r) : Double.toString(r);
     }
 
     public static LaidOut layout(StateDiagram sd) {

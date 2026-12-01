@@ -1,5 +1,6 @@
 package com.sirentide.font;
 
+import com.sirentide.emit.NumberFormat;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -330,7 +331,7 @@ public final class FontMetrics {
     }
 
     private static String fmt(double v) {
-        double r = Math.round(v * 100.0) / 100.0;   // 2-dp, deterministic (byte-identical bakes)
-        return r == Math.rint(r) && !Double.isInfinite(r) ? Long.toString((long) r) : Double.toString(r);
+        double r = NumberFormat.round2(v);   // 2-dp, deterministic (byte-identical bakes)
+        return r == Math.rint(r) && !Double.isInfinite(r) ? NumberFormat.whole(r) : Double.toString(r);
     }
 }
