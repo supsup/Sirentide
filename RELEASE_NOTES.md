@@ -14,6 +14,21 @@ added here as they land. Source-checkout jars now identify as 0.6.0 so they
 cannot be mistaken for the published 0.5.0 artifacts. Each entry carries the date its text was first
 committed (dates added 2026-10-13 from the file's history); the entries are not in date order.
 
+- *2026-11-21.* **Chart axis ticks stay finite, distinct and in the domain (plan ac536457).** An
+  axis over a very large or very small domain used to print wrong ticks as success: `[0, 1e20]`
+  gave 1001 ticks with 2 distinct values, `[1e20, 2e20]` gave 1001 identical ticks all below the
+  domain, and `[0, 1e-14]` gave 250 zero ticks. The tick snap rounded through a `long`, which
+  saturates, and the loop stopped only past the upper bound. Ticks are now snapped only while that
+  is exact; beyond that the raw multiple of the step is used, and a tick below the domain or not
+  larger than the previous one is never emitted, so the count is bounded, strictly increasing and
+  inside the domain for any finite domain. The label formatter likewise no longer prints an
+  integral value beyond the `long` range as `9223372036854775807`; it writes scientific form
+  (`1.0E20`). Where the snap is exact (at most 12 decimals and every tick times 10^decimals below
+  9e15, which covers ordinary domains such as `[0, 0.7]` or a maximum a hair below a round number)
+  the ticks are exactly the old ticks wherever the old ones were sound, value for value, as a test
+  against a copy of the old algorithm pins; no golden SVG changes. Outside that region the old code
+  rounded imprecisely, and a sound old output can change: `[1e15, 1e15 + 2]` gave ticks at 0, 0.375,
+  1, 1.625 and 2 above 1e15 and now gives 0, 0.5, 1, 1.5 and 2 (pinned by a test).
 - *2026-11-21.* **An activation bar no reply closes ends at its last message (plan bdd2b2a8).**
   A sequence call with no matching reply used to keep its callee's activation bar open to the
   bottom of the diagram, so that actor read as busy until the end (the Git, Launcher and Store
