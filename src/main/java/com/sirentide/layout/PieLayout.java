@@ -2,6 +2,7 @@ package com.sirentide.layout;
 
 import com.sirentide.api.MathFragmentRenderer;
 import com.sirentide.contract.SirentideRole;
+import com.sirentide.emit.NumberFormat;
 import com.sirentide.font.FontMetrics;
 import com.sirentide.ir.Pie;
 import com.sirentide.ir.Slice;
@@ -357,8 +358,8 @@ public final class PieLayout {
     /// Deterministic value formatting for a key row: integer when whole, else up to 3 decimals —
     /// matching the emitter's number style so key values read the same as geometry.
     private static String formatValue(double v) {
-        double r = Math.round(v * 1000.0) / 1000.0;
-        return r == Math.rint(r) ? Long.toString((long) r) : Double.toString(r);
+        double r = NumberFormat.round3(v);
+        return r == Math.rint(r) ? NumberFormat.whole(r) : Double.toString(r);
     }
 
     /// The wedge/swatch fill for a slice: its EXPLICIT per-item colour when the author supplied one

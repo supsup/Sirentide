@@ -1,5 +1,6 @@
 package com.sirentide.layout;
 
+import com.sirentide.emit.NumberFormat;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -577,8 +578,8 @@ final class LabelPlate {
         if (!Double.isFinite(v)) {
             v = 0.0;
         }
-        double r = Math.round(v * 1000.0) / 1000.0;
-        return r == Math.rint(r) ? Long.toString((long) r) : Double.toString(r);
+        double r = NumberFormat.round3(v);
+        return r == Math.rint(r) ? NumberFormat.whole(r) : Double.toString(r);
     }
 
     private static boolean overlaps(double[] b, double x0, double y0, double x1, double y1) {

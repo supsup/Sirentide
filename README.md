@@ -218,6 +218,12 @@ stdin, the first fence of a Markdown page, or many sources in one JVM with `--ba
 typeset math (`--math`), screenshot to PNG (`--png`) and fail on any caveat (`--strict`). Every
 form, flag and exit code is in [QUICKSTART.md section 3](QUICKSTART.md#3-from-the-command-line).
 
+**JDK security note (November 2026).** [CVE-2026-114938](https://nvd.nist.gov/vuln/detail/CVE-2026-114938)
+is a flaw in the JVM itself: HotSpot's Base64 decoder on x86-64 processors with AVX-512 VBMI, in
+JDK 17.0.6 and later (ARM64 is not affected). Sirentide never calls Base64, so its input cannot
+reach that code, but run it on a JDK that carries the fix: 25.0.5.1 or later (17.0.21.1 and
+21.0.13.1 on the older lines).
+
 ## Docs
 
 - **[QUICKSTART.md](QUICKSTART.md)** — render a diagram in five minutes.
