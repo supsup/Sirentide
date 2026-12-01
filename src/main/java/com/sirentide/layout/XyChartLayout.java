@@ -2,6 +2,7 @@ package com.sirentide.layout;
 
 import com.sirentide.api.MathFragmentRenderer;
 import com.sirentide.contract.SirentideRole;
+import com.sirentide.emit.NumberFormat;
 import com.sirentide.font.EmittedText;
 import com.sirentide.font.FontMetrics;
 import com.sirentide.ir.Slice;
@@ -672,8 +673,8 @@ public final class XyChartLayout {
     }
 
     private static String num(double v) {
-        // ac536457: (long) saturates, so an integral value beyond long's range (1e20) used to print as
-        // 9223372036854775807. Those use Double.toString's scientific form (1.0E20) instead.
-        return v == Math.rint(v) && Math.abs(v) < 0x1p63 ? Long.toString((long) v) : Double.toString(v);
+        // The shared 2^63 guard keeps whole values in long digits below that magnitude and uses
+        // Double.toString at or beyond it, avoiding a saturating cast. Fractional labels stay as-is.
+        return v == Math.rint(v) ? NumberFormat.wholeUpToLong(v) : Double.toString(v);
     }
 }
