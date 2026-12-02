@@ -138,8 +138,11 @@ public final class SvgEmitter {
             case Wedge w -> appendWedge(sb, w, theme, st);
             // A glyph/label run: an ACCENTABLE fill (active → accent, future → dim). A message/node
             // label popping to the accent colour is the clearest "this is the active step" signal.
+            // A label on a backing plate takes the plate-safe accent/dim instead (plan 5ce905a8).
             case GlyphRun g -> sb.append("<path d=\"").append(g.pathD())
-                .append("\" fill=\"").append(color(Emphasis.accent(st, theme.resolve(g.fill())))).append("\"/>");
+                .append("\" fill=\"").append(color(g.onPlate()
+                    ? Emphasis.plateText(st, theme.resolve(g.fill()))
+                    : Emphasis.accent(st, theme.resolve(g.fill())))).append("\"/>");
             // Path mirrors GlyphRun's contract-clean `d` string + colour-sink-validated fill, but the
             // FILL TREATMENT splits on the shape's role (Lattice needs-fix, sirentide seq 220): a NODE
             // SILHOUETTE (Path.structural — diamond/stadium/… body) is a STRUCTURAL fill like a node
@@ -348,9 +351,9 @@ public final class SvgEmitter {
                     + "intermediate to NaN/Infinity. Refusing to silently emit a zero-clamped diagram "
                     + "(SIR-04; DESIGN §6 loud-never-silent).");
         }
-        double r = Math.round(v * 1000.0) / 1000.0;
+        double r = NumberFormat.round3(v);
         return r == Math.rint(r)
-            ? Long.toString((long) r)
+            ? NumberFormat.whole(r)
             : Double.toString(r);
     }
 }

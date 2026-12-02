@@ -19,6 +19,125 @@ committed (dates added 2026-10-13 from the file's history); the entries are not 
   leave the labels clear. The opt-in `--lint-overlap` check also detects frame labels crossing
   activation bars, alongside its existing comparisons between labels on different edges.
 
+- *2026-12-01.* **Chart labels share the whole-value formatter (plan 87506dd5; d3d1d00b slice B).**
+  `XyChartLayout.num` now uses `NumberFormat.wholeUpToLong` for whole values, removing its duplicate
+  2^63 guard. Label text is unchanged: whole values below that magnitude keep long digits; values
+  at or beyond it and fractional labels keep `Double.toString`'s form.
+- *2026-11-21.* **Pie inside math labels fit the canvas (plan 262a35f4).** An inline `$...$` label
+  in a comfortable pie slice used to be emitted at its full measured width with no fit, so a wide or
+  tall typeset fragment could run off the viewBox (a 500 px fragment gave `translate(-130 ...)` in a
+  240 px pie). Now a math label whose box would leave the 0..240 canvas, or is wider than the room a
+  plain inside label gets (100 px, so math never gets more room than text), falls back to the plain
+  label (ellipsized as before). The fallback is named by the pie's own caveat on the diagnostics
+  result, beside the thin-slice drop caveat, in one message when both occur (not as a fragment-guard
+  failure: the fragment passed the guard and only did not fit). The caveat reports the decisions the
+  bake's own layout recorded, so each label is measured once (one renderer call per `$...$` run in
+  it, never a second measurement) and the caveat always describes the returned SVG, even for a
+  renderer that answers differently from call to call. A
+  label that fits is unchanged byte for byte. Thin-slice leader labels and legend rows still never
+  use math; tests pin that.
+- *2026-11-21.* **A flowchart edge label left away from its edge is moved back beside it (plan
+  8657189c).** Labels are still placed exactly as before, convergent-label fan-down included. A
+  new pass then looks only at labels on straight forward edges (top-down or left-right, one layer
+  apart) that placement left detached: past the side of the target node the edge enters, or more
+  than 10 px from their own edge's drawn line (a dotted edge's dashes). Such a label moves to the
+  nearest place, on a 5 px grid up to 60 px up or down and 140 px sideways, that is in the canvas,
+  within 10 px of its own drawn line, not past that side of its target, clear of every other
+  label (with the plate's 2 px), node and arrowhead, reached by no other edge's line, and strictly
+  nearer its own line than any other edge's line with none between. With no such place it stays
+  where it was. In the lane-live-acceptance flowchart `stop or removal unknown` moves from under
+  `cancel-unconfirmed` to over its own line between `stop and removal confirmed` and its target.
+  Back-edge and long-edge labels, math labels, and labels of convergent fans (a target with more
+  than one label) are never moved, so convergent fans are unchanged; a canvas that had grown only
+  for a moved label shrinks back. No golden or showcase diagram changes.
+- *2026-11-21.* **Chart axis ticks stay finite, distinct and in the domain (plan ac536457).** An
+  axis over a very large or very small domain used to print wrong ticks as success: `[0, 1e20]`
+  gave 1001 ticks with 2 distinct values, `[1e20, 2e20]` gave 1001 identical ticks all below the
+  domain, and `[0, 1e-14]` gave 250 zero ticks. The tick snap rounded through a `long`, which
+  saturates, and the loop stopped only past the upper bound. Ticks are now snapped only while that
+  is exact; beyond that the raw multiple of the step is used, and a tick below the domain or not
+  larger than the previous one is never emitted, so the count is bounded, strictly increasing and
+  inside the domain for any finite domain. The label formatter likewise no longer prints an
+  integral value beyond the `long` range as `9223372036854775807`; it writes scientific form
+  (`1.0E20`). Where the snap is exact (at most 12 decimals and every tick times 10^decimals below
+  9e15, which covers ordinary domains such as `[0, 0.7]` or a maximum a hair below a round number)
+  the ticks are exactly the old ticks wherever the old ones were sound, value for value, as a test
+  against a copy of the old algorithm pins; no golden SVG changes. Outside that region the old code
+  rounded imprecisely, and a sound old output can change: `[1e15, 1e15 + 2]` gave ticks at 0, 0.375,
+  1, 1.625 and 2 above 1e15 and now gives 0, 0.5, 1, 1.5 and 2 (pinned by a test).
+- *2026-11-21.* **An activation bar no reply closes ends at its last message (plan bdd2b2a8).**
+  A sequence call with no matching reply used to keep its callee's activation bar open to the
+  bottom of the diagram, so that actor read as busy until the end (the Git, Launcher and Store
+  bars of the lane-live-acceptance diagram). Now such a bar, opened by another actor's call, ends
+  at the row of the last message, at or after its own call, in which its actor is the sender or
+  the receiver, self-messages included. When that message is the call itself (the actor never
+  appears again), the bar is a short stub below the call row, 10 units tall: 2 less than the
+  space a frame leaves below its last message, so the stub ends inside any enclosing frame and
+  frames do not change. A bar opened by an unreplied self-call ends where that self-message's
+  hook returns to the lifeline, whatever the actor does later. No bar outlives its lifeline:
+  every bar, replied or not, stops at its actor's lifeline end (a destroyed participant's `X`),
+  and a bar that would start there or lower is not drawn. A bar closed by a reply above any
+  destroy keeps its height. Its NESTING OFFSET can change: the nesting depth of every bar is now
+  counted from the final ends, so when an older unreplied bar of the same actor now ends above
+  a later bar's start, it no longer counts, and the later bar, reply-closed ones included, moves
+  left by one nesting offset into the freed slot. Measured by a reviewer: a self-call A to A,
+  then B calls A and A replies to B; the reply-closed bar keeps y 129 and height 34, and its x
+  moves from 46 to 42. Diagrams with an unreplied call therefore bake differently in those
+  bars' heights and, where a slot is freed, in the horizontal position of the bars after them
+  (the `sequence`, `sequence-blocks` and `sequence-notes` goldens and the showcase page moved;
+  their frames are unchanged).
+- *2026-11-21.* **Label and coordinate formatters no longer saturate through `long` for huge values**
+  (plan 55246f8b). Fourteen formatters printed a whole value through a `(long)` cast, most of them
+  after rounding through `Math.round` to three decimals (FontMetrics to two). Both saturate, so a
+  huge value could print as `9223372036854775807`, as a saturated rounding such as
+  `9223372036854776`, or as a wrongly rounded number. They now share one guard (`NumberFormat`)
+  with one rule: a whole value prints its digits below 2^53 and `Double.toString`'s form at or
+  beyond it (1e16 prints as `1.0E16`). Timeline values and Dynkin coordinates, which are not
+  rounded before the cast, keep their long digits up to 2^63 as before. Never a saturated long,
+  never a wrongly rounded number. Families fixed: Sankey, pie key values, label plates, timeline,
+  root system, Dynkin, sequence, knot, class, flowchart and state diagram coordinates and labels,
+  the accessibility descriptions, the SVG emitter and the font metrics. Below 2^53 the output is
+  unchanged wherever the old path was exact (pinned string for string against verbatim copies of
+  the old formatters). At or beyond 2^53 the rounding formatters now print `Double.toString`'s form
+  even where the old code printed digits: 2^53 itself printed as `9007199254740992` and now prints
+  as `9.007199254740992E15`. No golden changed.
+
+- *2026-10-24.* **Short-math diamond baseline regression coverage.** Separate TD and LR tests
+  require a truthful filled math fragment to remain inside the actual emitted diamond when growth
+  changes its baseline. The fixtures pin guard acceptance and the initially short box, retain the
+  full math path, and reject literal fallback or shrinking. Tests only; no rendered-output change.
+- *2026-10-26.* **Frame decks preserve the same caveats as static diagrams.**
+  Both single-frame and multi-frame diagnostic results now retain dropped statements, numeric-row
+  and heatmap-input caveats alongside label, fragment and font notices. Consumer-budget failures
+  retain their own refusal. Raw, Markdown and batch strict-mode behavior remains consistent.
+
+- *2026-10-25.* **Every edge and message label sits on its own plate.** The backing plate from
+  the 2026-10-24 entry below is now laid under every plain-text flowchart edge label and every
+  sequence message label, crossed or not, with black text on it. Before, a label that crossed
+  nothing kept its page-coloured text on the bare page: on a dark docs page with no CSS override
+  it was hard to read (the `stop or removal unknown` label of the lane-live-acceptance flowchart,
+  which the label placement had moved clear of every line), and in play-through frames on a light
+  page its active and future colours were below 4.5 to 1. Now every such label glyph has its
+  plate directly behind it and reads at 4.5 to 1 or better on a dark or light page, in the static
+  bake and every frame. State diagram transition labels are laid out by the flowchart layout and
+  get the plate too. Everything else from the 2026-10-24 entry holds (arrowhead avoidance, label
+  spacing, line breaks and cut-outs, paint order, the anchor groups). Diagrams with edge or
+  message labels bake differently: each label gains a plate and its text is black instead of
+  `currentColor`. A compatibility change for API callers: the `textColor` of a `Flowchart` or
+  `Sequence` (an explicit `#hex`, `currentColor` or `none`) no longer colours a plain-text edge
+  or message label; it still fills typeset math edge and message labels. Still not plated: alt/else frame and branch labels, class, ER and other
+  layouts' labels, and typeset math labels; those keep the page-level colours in play-through
+  frames. A sequence plate is never laid over earlier text: it is cut around the text of every
+  frame and divider label, note and earlier message label painted before it, as a flowchart plate
+  is. And the first normal message inside a block frame (`loop`, `alt` and the rest) now sits a
+  few pixels lower, so its label (and plate) stays below the frame's tab row; before, the label
+  grew up into that row. That retires the one finding `--lint-overlap` reported on the golden
+  gallery (`sequence-blocks`: "every retry" 1.8 px into "ping"). Sequence diagrams with frames are
+  slightly taller. Composing a plate's cut-outs is bounded: identical cut-outs are made once,
+  overlapping text boxes are split into disjoint pieces first, and a plate whose arrowheads and
+  text boxes would still need more than 4,096 composition steps (or more than 64 distinct text
+  boxes) is left out, so that one label is drawn unplated in the page colour, as before this
+  entry, instead of the render running away.
 - *2026-10-24.* **Sequence message labels size their columns and wrap within bounded widths.**
   Long plain labels can use up to four lines instead of being cut to the existing actor gap.
   Self messages reserve room before the next lifeline, and rows grow with wrapped text.
@@ -30,6 +149,26 @@ committed (dates added 2026-10-13 from the file's history); the entries are not 
   wrapped label and grow around text and declared math-fragment bounds without reducing the font
   size. Both TD and LR layouts route around the final dimensions, and diagnostic text capture
   records the final emission once.
+- *2026-10-24.* **Labels that cross a line or bar get a backing plate.** A sequence message label
+  that runs over an activation bar or a lifeline, or a flowchart edge label that crosses an edge
+  line, now sits on an opaque pale plate (`#f5f7ff`) with black text, so it reads at well over
+  4.5 to 1 whatever the page colour. Before, page-coloured text on a dark docs page met the pale
+  bars at about 1.2 to 1. A label that crosses nothing is unchanged. In play-through frames a
+  plated label takes its own active colour (`#c2410c`, 4.84 to 1 on the plate; the page accent
+  `#e8590c` was 3.35 to 1) and its own future grey (`#6b6b6b`, 5.19 to 1 on the dimmed plate).
+  A plate never covers an arrowhead. A flowchart edge label is also placed clear of every
+  arrowhead, its own included, so an active label is never drawn on its own accented head
+  (1.45 to 1 before), and nothing painted later covers it: a later edge's line is broken around
+  the label, and a later edge label is placed at least the plate's 2px padding clear of every
+  earlier one (stacked to a free slot, which can put it some way from its edge), so neither its
+  text nor its plate reaches the earlier text; a plate also has any earlier label's text box cut
+  out of it. The placement compares bounding boxes; the over-paint check also samples the actual
+  glyph outlines. If every stack slot is taken, a label can still overlap an arrowhead or an
+  earlier label (the earlier label is never erased). Not yet covered: sequence labels get the plate but not the arrowhead placement
+  or the later-line breaks; alt/else frame and branch labels, class and ER labels, and typeset
+  math labels are not plated; and a label that crosses nothing has no plate, so in play-through
+  frames on a light page or the neutral theme (or with its own line close by) its active accent
+  is not held to 4.5 to 1.
 - *2026-10-13.* **Repository housekeeping from the Markdown audit, no behaviour change.** The July
   code-audit report now opens with a dated status table (which findings are fixed, which are still
   open) and stays at the repository root. The Docker walkthrough moved to

@@ -2,6 +2,7 @@ package com.sirentide.layout;
 
 import com.sirentide.api.MathFragmentRenderer;
 import com.sirentide.contract.SirentideRole;
+import com.sirentide.emit.NumberFormat;
 import com.sirentide.font.FontMetrics;
 import com.sirentide.ir.Pie;
 import com.sirentide.ir.Slice;
@@ -85,6 +86,18 @@ public final class PieLayout {
     /// leader-spread label is ellipsized to sub-pixel room, a legend row concatenates label+value) —
     /// a `$…$` there degrades to its raw source, never throws.
     public static LaidOut layout(Pie pie, MathFragmentRenderer math) {
+        return layout(pie, math, null);
+    }
+
+    /// As {@link #layout(Pie, MathFragmentRenderer)}, and RECORDS each decision to bake a comfortable
+    /// slice's math label as the plain label: the slice's original label is appended to
+    /// `mathFallbacks` (when non-null) at the moment the layout takes the fallback, in slice order
+    /// (plan 262a35f4, Sirentide 1509 and 1519). `renderWithDiagnostics` reports exactly this list,
+    /// so its caveat describes the bake that was returned: each label is measured ONCE (one renderer
+    /// call per `$...$` run in it), never a second time to replay the decision, and no second copy of
+    /// the geometry exists to drift (wording per Lattice 1553).
+    /// The returned layout is identical whether or not a list is passed.
+    public static LaidOut layout(Pie pie, MathFragmentRenderer math, List<String> mathFallbacks) {
         // Legend mode is a wholly separate layout path (left key + shifted, label-suppressed pie),
         // kept apart so the bare-pie path below stays byte-for-byte identical to before.
         if (pie.legend()) {
@@ -139,8 +152,20 @@ public final class PieLayout {
                 double ly = cy + LABEL_RADIUS * Math.sin(mid);
                 if (math != null && MathLabel.hasMath(rawLabel)) {
                     MathLabel.Measured mm = MathLabel.measure(rawLabel, LABEL_SIZE, FONT, math);
-                    MathLabel.emit(mm, lx - mm.width() / 2, ly + LABEL_SIZE * 0.35,
-                        Colors.contrastFill(fill), LABEL_SIZE, FONT, sg);
+                    double mathBaseline = ly + LABEL_SIZE * 0.35;
+                    if (mathFits(mm, lx, mathBaseline)) {
+                        MathLabel.emit(mm, lx - mm.width() / 2, mathBaseline,
+                            Colors.contrastFill(fill), LABEL_SIZE, FONT, sg);
+                    } else {
+                        // Plan 262a35f4: the composite would leave the canvas (or exceed the room a
+                        // plain inside label gets) — fall back to the plain label, ellipsized as
+                        // today, and RECORD the decision here, where it is made, so
+                        // renderWithDiagnostics names exactly the labels this bake fell back on.
+                        if (mathFallbacks != null) {
+                            mathFallbacks.add(rawLabel);
+                        }
+                        placeLabel(sg, label, lx, ly, Colors.contrastFill(fill));
+                    }
                 } else {
                     placeLabel(sg, label, lx, ly, Colors.contrastFill(fill));
                 }
@@ -158,6 +183,19 @@ public final class PieLayout {
         }
         spreadOutside(shapes, outside, textColor);
         return new LaidOut(SIZE, SIZE, shapes);
+    }
+
+    /// Plan 262a35f4: does a measured inside math label, centred on `lx` with its baseline at
+    /// `baseline`, fit? BOTH bounds must hold: it is no wider than the room a plain inside label gets
+    /// ({@link #MAX_INSIDE_LABEL}, so math is never given more room than text), AND its whole box
+    /// (x from `lx - width/2`, y from `baseline - ascent` to `baseline + descent`) lies inside the
+    /// 0..SIZE canvas. A label that fits is emitted exactly as before.
+    private static boolean mathFits(MathLabel.Measured mm, double lx, double baseline) {
+        double left = lx - mm.width() / 2;
+        double right = lx + mm.width() / 2;
+        return mm.width() <= MAX_INSIDE_LABEL
+            && left >= 0 && right <= SIZE
+            && baseline - mm.ascent() >= 0 && baseline + mm.descent() <= SIZE;
     }
 
     /// A deferred outside label: the rim point the leader starts at, the leader-end anchor (whose y
@@ -245,8 +283,11 @@ public final class PieLayout {
                 continue;
             }
             double sweep = (value / total) * 2 * Math.PI;
-            double mid = angle + sweep / 2;
-            angle += sweep;
+            // The SAME arithmetic as layout(): `angle + sweep / 2` can differ from it in the last
+            // bit, and a label on the drop boundary could then decide differently (Sirentide 1519).
+            double next = angle + sweep;
+            double mid = (angle + next) / 2;
+            angle = next;
             if (sweep >= THIN_SLICE) {
                 continue;   // comfortable slice → centred inside label, never dropped
             }
@@ -357,8 +398,8 @@ public final class PieLayout {
     /// Deterministic value formatting for a key row: integer when whole, else up to 3 decimals —
     /// matching the emitter's number style so key values read the same as geometry.
     private static String formatValue(double v) {
-        double r = Math.round(v * 1000.0) / 1000.0;
-        return r == Math.rint(r) ? Long.toString((long) r) : Double.toString(r);
+        double r = NumberFormat.round3(v);
+        return r == Math.rint(r) ? NumberFormat.whole(r) : Double.toString(r);
     }
 
     /// The wedge/swatch fill for a slice: its EXPLICIT per-item colour when the author supplied one

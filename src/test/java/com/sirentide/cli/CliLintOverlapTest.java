@@ -102,8 +102,8 @@ class CliLintOverlapTest {
     }
 
     /// The repaired sequence-blocks golden is clean with and without opt-in lint. Keep the exact
-    /// gallery source and reviewed golden bytes; native quadrant and actual-flowchart collisions
-    /// continue to exercise strict lint failures independently.
+    /// gallery source, ping anchor and golden/default-byte equality; synthetic positives and
+    /// frozen collision geometry retain independent coverage of findings.
     @Test
     void theSequenceBlocksGoldenPassesStrictWithAndWithoutTheLint() throws Exception {
         String dsl = com.sirentide.GoldenSvgTest.fixtures().get("sequence-blocks");
@@ -112,6 +112,7 @@ class CliLintOverlapTest {
         assertEquals(0, lint.exitCode(), lint.err());
         assertEquals("", lint.err());
         assertTrue(lint.out().contains("data-sirentide-role=\"message\""), "the sequence still renders its messages");
+        assertTrue(lint.out().contains("data-sirentide-id=\"Alice-Bob-1\""), "control: the ping message is drawn");
         assertEquals(golden, lint.out(), "the lint never changes the golden SVG, which is still written");
         Captured plain = runWithStdin(dsl, "render", "-", "--strict");
         assertEquals(0, plain.exitCode(), plain.err());

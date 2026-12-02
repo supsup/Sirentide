@@ -387,9 +387,11 @@ class SequenceTest {
     }
 
     @Test
-    void anUnbalancedCallClosesAtTheDiagramBottomWithoutThrowing() {
-        // A call with NO matching reply must close cleanly at the diagram bottom (malformed→inert,
-        // never throw). The bar's bottom lands on the lifeline's bottom (contentBottom).
+    void anUnbalancedCallEndsAsAStubBelowItsOwnRowWithoutThrowing() {
+        // A call with NO matching reply still renders cleanly (malformed→inert, never throw), and
+        // its bar no longer runs to the diagram bottom (plan bdd2b2a8): B never appears again, so
+        // the bar is a short stub (10: the frame bottom pad minus 2) below the call row, above the
+        // lifeline's bottom.
         String svg = Sirentide.render("sequence\nA ->> B : go\n");
         assertTrue(svg.startsWith("<svg") && svg.endsWith("</svg>"), "well-formed, no throw");
         List<double[]> bars = activationRects(svg);
@@ -400,7 +402,10 @@ class SequenceTest {
             + " y2=\"([\\-0-9.]+)\" stroke=\"" + LIFELINE + "\"").matcher(svg);
         assertTrue(m.find(), "a lifeline exists");
         double lifelineBottom = Double.parseDouble(m.group(3));
-        assertEquals(lifelineBottom, bar[1] + bar[3], 1e-6, "the unbalanced bar closes at the diagram bottom");
+        double callY = horizontalLineY(svg, CALL_STROKE);
+        assertEquals(callY, bar[1], 1e-6, "the bar starts at the call's y");
+        assertEquals(callY + 10, bar[1] + bar[3], 1e-6, "the unbalanced bar ends as a stub below its row");
+        assertTrue(bar[1] + bar[3] < lifelineBottom, "the unbalanced bar no longer closes at the diagram bottom");
     }
 
     @Test

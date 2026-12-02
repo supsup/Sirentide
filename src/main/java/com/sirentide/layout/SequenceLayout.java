@@ -2,6 +2,7 @@ package com.sirentide.layout;
 
 import com.sirentide.api.MathFragmentRenderer;
 import com.sirentide.contract.SirentideRole;
+import com.sirentide.emit.NumberFormat;
 import com.sirentide.font.FontMetrics;
 import com.sirentide.ir.Divider;
 import com.sirentide.ir.SeqBlock;
@@ -17,6 +18,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.PriorityQueue;
 
 /// Pure sequence-diagram layout: actor heads across the top, a vertical lifeline dropping from each,
 /// and one time-ordered message ROW per {@link SeqMessage} (docs/DESIGN.md §M1 — the founding
@@ -28,7 +30,9 @@ import java.util.Map;
 ///
 /// M1 scope: linear messages only. M2 adds ACTIVATION BARS (this file — implicit activation: a call
 /// `->>` activates its callee, a reply `-->>` deactivates its sender, nested activations stack with an
-/// x-offset). FOLLOW-UP (M3): alt/loop/par frames, and bottom actor boxes.
+/// x-offset, and a call no reply closes ends at its callee's last message or its own self-hook:
+/// plan bdd2b2a8).
+/// FOLLOW-UP (M3): alt/loop/par frames, and bottom actor boxes.
 public final class SequenceLayout {
 
     private SequenceLayout() {}
@@ -91,6 +95,13 @@ public final class SequenceLayout {
     private static final double FRAME_PAD_X = 12;     // horizontal padding beyond the outer lifelines
     private static final double FRAME_INSET = 6;      // each nesting depth tightens the frame this far
     private static final double FRAME_BOTTOM_PAD = 12; // space below the last message
+    /// Plan bdd2b2a8: the height of an open activation bar, opened by another actor's call, whose
+    /// actor never appears after that call: a stub below the call row. A frame's bottom sits
+    /// FRAME_BOTTOM_PAD below its last message, so a stub 2 shorter ends inside any frame enclosing
+    /// its call by construction, with no change to the frame, and the next row (at least ROW_H
+    /// below) stays clear. It is declared here, after the pad it is derived from. An open self-call
+    /// bar does not use it: it ends at its own hook ({@link #selfHookReturnY}).
+    private static final double ACT_STUB_H = FRAME_BOTTOM_PAD - 2;
     private static final double TAB_H = 15;           // label-tab height
     // A header/divider owns TAB_H for its annotation plus the existing MSG_TOP_PAD of headroom for
     // the next upwards-growing message label. Multiple nested headers each get their own band.
@@ -361,23 +372,28 @@ public final class SequenceLayout {
         //   • a REPLY `-->>` (reply=true) DEACTIVATES its SENDER (the `from`) — pop that actor's
         //     MOST-RECENT open activation (LIFO), ending its bar at the reply y.
         // Nested (concurrent) activations of the same actor carry a `depth` = the open count at push
-        // time, so each steps ACT_OFFSET to the right and overlapping bars stay visible. Robustness
+        // time (recomputed from the final ends below, plan bdd2b2a8), so each steps ACT_OFFSET to the
+        // right and overlapping bars stay visible. Robustness
         // (DESIGN §6 — malformed→inert, never throw): an UNBALANCED reply (pop on an empty stack) is
-        // ignored (nothing to close); an UNBALANCED call (no matching reply) keeps its default endY =
-        // contentBottom, so its bar closes cleanly at the diagram bottom. Arrows still connect to the
+        // ignored (nothing to close); an UNBALANCED call (no matching reply) is resolved after the
+        // walk (plan bdd2b2a8, below), never at the diagram bottom. Arrows still connect to the
         // lifeline CENTRE (v1 — the bar overlays the centred arrow; edge-coupling is a follow-up).
         List<Activation> activations = new ArrayList<>();
         List<Deque<Activation>> open = new ArrayList<>(n);
         for (int i = 0; i < n; i++) {
             open.add(new ArrayDeque<>());
         }
+        // The drawn index of each actor's LAST message as sender or receiver (self-messages included).
+        int[] lastSeen = new int[n];
         for (int i = 0; i < drawn.size(); i++) {
             SeqMessage m = drawn.get(i);
             double y = msgY[i];
+            lastSeen[index.get(m.from())] = i;
+            lastSeen[index.get(m.to())] = i;
             if (!m.reply()) {
                 int actor = index.get(m.to());        // a call activates the callee
                 Deque<Activation> st = open.get(actor);
-                Activation act = new Activation(actor, y, contentBottom, st.size());
+                Activation act = new Activation(actor, i, y, contentBottom, st.size());
                 activations.add(act);
                 st.push(act);
             } else {
@@ -389,7 +405,55 @@ public final class SequenceLayout {
                 // else: an unbalanced reply — no open activation to close, ignore (never throw)
             }
         }
-        // Still-open activations (unbalanced calls) keep their default endY = contentBottom.
+        // Plan bdd2b2a8: a still-open activation (an unbalanced call) no longer runs to the diagram
+        // bottom, where it read as busy until the end.
+        //   • Opened by a SELF-call: it ends where that self-message's hook returns to the lifeline
+        //     (the same y its return arrow is drawn at, {@link #selfHookReturnY}), whatever the actor
+        //     does later.
+        //   • Opened by another actor's call: it ends at the row of the LAST drawn message, at or after
+        //     its opening call, in which its actor appears as sender or receiver. Every such opening
+        //     call involves its actor, so that message exists; when it IS the opening call (the actor
+        //     never appears again), the bar is a STUB of ACT_STUB_H below the call row.
+        // Drawn rows strictly descend, so each end is below its start. Reply-closed activations keep
+        // the reply y. Frames are not affected: ACT_STUB_H is shorter than a frame's bottom pad.
+        for (Deque<Activation> st : open) {
+            for (Activation act : st) {
+                if (index.get(drawn.get(act.startIdx).from()) == act.actor) {
+                    act.endY = selfHookReturnY(act.startY);
+                } else if (lastSeen[act.actor] > act.startIdx) {
+                    act.endY = msgY[lastSeen[act.actor]];
+                } else {
+                    act.endY = act.startY + ACT_STUB_H;
+                }
+            }
+        }
+        // No activation, replied or not, ends below its actor's lifeline end (the destroy y of a
+        // destroyed actor). A bar the clamp leaves with zero or negative height is not drawn (the
+        // emit's degenerate-span guard).
+        for (Activation act : activations) {
+            act.endY = Math.min(act.endY, endY[act.actor]);
+        }
+        // With the ends final, each activation's DEPTH is recomputed as the number of OTHER
+        // activations of the same actor still visibly open at its start: started above it and ending
+        // at or below its start (one ending exactly where it starts still counts, so a bar starting
+        // at another's end stays beside it). The push-time count could include unreplied bars that
+        // now end long before, leaving a later bar offset beside nothing; when every activation is
+        // reply-closed the two counts are equal. One sweep per actor in start order (the list is in
+        // push order, so starts ascend): a min-heap of earlier ends drops each end above the current
+        // start, which no later start can reach either; the heap's size is then the depth. The
+        // canvas widening and the emit below read this depth.
+        List<PriorityQueue<Double>> openEnds = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            openEnds.add(new PriorityQueue<>());
+        }
+        for (Activation act : activations) {
+            PriorityQueue<Double> ends = openEnds.get(act.actor);
+            while (!ends.isEmpty() && ends.peek() < act.startY) {
+                ends.poll();
+            }
+            act.depth = ends.size();
+            ends.add(act.endY);
+        }
 
         // -- canvas width: base = last lifeline + half a head + margin. Then WIDEN for any trailing
         // actor's self-message label (its hook + left-aligned label reach right of the lifeline).
@@ -464,6 +528,8 @@ public final class SequenceLayout {
         // (nested bars stepped right by ACT_OFFSET·depth). Emitted AFTER the lifelines (the bar
         // overlays the line) and BEFORE the messages (arrows/heads draw on top). A degenerate span
         // (zero/negative/non-finite height) is skipped — never emit inverted geometry (DESIGN §6).
+        // Split only the final lifeline-clamped interval; annotation gaps leave its logical end
+        // and recomputed nesting depth unchanged.
         List<InkGap> frameInkGaps = mergedFrameInkGaps(frameBands.inkGaps(), frameLabels);
         for (Activation act : activations) {
             double h = act.endY - act.startY;
@@ -483,6 +549,11 @@ public final class SequenceLayout {
         // 2) messages — each drawn message's shapes collect into ONE `<g role="message">` (id = the
         // from-to actor pair, uniquified for parallel messages). A degenerate (coincident-lifeline)
         // message emits an empty group, keeping seq aligned with the drawn-message set (as in flowchart).
+        // Review 1372: the ink box of every glyph run painted so far (frame tab and divider labels,
+        // note text, earlier message labels), cut out of each later message plate so no plate is
+        // laid over an earlier label's ink. Seeded once from what precedes the messages, then grown
+        // by each message group as it is emitted, so no glyph is parsed twice.
+        List<double[]> earlierInks = LabelPlate.glyphInks(shapes);
         for (int i = 0; i < drawn.size(); i++) {
             SeqMessage m = drawn.get(i);
             int a = index.get(m.from());
@@ -491,10 +562,13 @@ public final class SequenceLayout {
             String stroke = m.reply() ? REPLY_STROKE : CALL_STROKE;
             List<Shape> mg = new ArrayList<>();
             if (a == b) {
-                emitSelfMessage(mg, cx[a], y, m, drawnLabels.get(i), stroke, textColor, canvasW);
+                emitSelfMessage(mg, cx[a], y, m, drawnLabels.get(i), stroke, textColor, canvasW, shapes,
+                    earlierInks);
             } else {
-                emitMessage(mg, cx[a], cx[b], y, m, drawnLabels.get(i), stroke, textColor, canvasW);
+                emitMessage(mg, cx[a], cx[b], y, m, drawnLabels.get(i), stroke, textColor, canvasW, shapes,
+                    earlierInks);
             }
+            earlierInks.addAll(LabelPlate.glyphInks(mg));
             shapes.add(new Group(assigner.assign(SirentideRole.MESSAGE, m.from() + "-" + m.to()), mg));
         }
 
@@ -866,24 +940,31 @@ public final class SequenceLayout {
 
     /// A horizontal message between two DISTINCT lifelines: a stroked line + a dst arrowhead (a
     /// FILLED triangle for a call, an OPEN V — two short lines — for a reply), plus a centred label
-    /// above the line. The prepared display plan already fits the measured actor span.
+    /// above the line. The prepared display plan already fits the measured actor span. `painted` is
+    /// everything drawn before this message (frames, lifelines, bars, earlier messages): a plain
+    /// label always gets a backing plate, and earlier arrowheads are cut out of it
+    /// ({@link #emitLabelLines}).
     private static void emitMessage(List<Shape> shapes, double xa, double xb, double y, SeqMessage m,
-                                    MessageLabel label, String stroke, String textColor, double canvasW) {
+                                    MessageLabel label, String stroke, String textColor, double canvasW,
+                                    List<Shape> painted, List<double[]> earlierInks) {
         double dx = xb - xa;
         double span = Math.abs(dx);
         if (!Double.isFinite(span) || span < 1e-6) {
             return;   // degenerate (coincident lifelines) — skip (never emit NaN geometry)
         }
         double ux = dx > 0 ? 1 : -1;   // horizontal unit vector toward the dst
+        int headAt;   // where this message's arrowhead starts (LabelPlate.place, review 1335)
         if (m.reply()) {
             // Reply: the full line reaches the dst, then an OPEN V (two short lines) points back.
             shapes.add(new Line(xa, y, xb, y, stroke, MSG_WIDTH));
+            headAt = shapes.size();
             shapes.add(new Line(xb, y, xb - V_DX * ux, y - V_DY, stroke, MSG_WIDTH));
             shapes.add(new Line(xb, y, xb - V_DX * ux, y + V_DY, stroke, MSG_WIDTH));
         } else {
             // Call: the line stops at the arrow base so it doesn't overshoot the filled triangle.
             double baseX = xb - ARROW_LEN * ux;
             shapes.add(new Line(xa, y, baseX, y, stroke, MSG_WIDTH));
+            headAt = shapes.size();
             String d = "M " + fmt(xb) + " " + fmt(y)
                 + " L " + fmt(baseX) + " " + fmt(y - ARROW_HALF_W)
                 + " L " + fmt(baseX) + " " + fmt(y + ARROW_HALF_W)
@@ -896,34 +977,71 @@ public final class SequenceLayout {
             MathLabel.emit(label.math(), runX, y - LABEL_LIFT,
                 textColor, MSG_LABEL_SIZE, FONT, shapes);
         } else {
+            List<String> runs = new ArrayList<>();
             double baseline = y - LABEL_LIFT - label.extraHeight();
             for (LabelLine line : label.lines()) {
                 double runX = clamp(midX - line.width() / 2, line.width(), canvasW);
                 String d = FONT.textPathD(line.text(), runX, baseline, MSG_LABEL_SIZE);
                 if (!d.isBlank()) {
-                    shapes.add(new GlyphRun(d, textColor));
+                    runs.add(d);
                 }
                 baseline += FONT.lineHeight(MSG_LABEL_SIZE);
             }
+            emitLabelLines(shapes, runs, textColor, painted, headAt, earlierInks);
         }
+    }
+
+    /// Emits a plain message label's glyph runs (plan 5ce905a8). ONE backing plate is laid under the
+    /// whole label and every run takes the plate's contrast colour, so no glyph sits on a bar, a
+    /// line or the bare page. Plan 3e1104cf: this holds for EVERY plain message label, crossed or
+    /// not; a label that crossed nothing used to keep its page colour on the page, which a dark
+    /// host page could not be relied on to read.
+    ///
+    /// Paint order (review 1335 F1, the same rule as a flowchart edge, see {@link LabelPlate#place}):
+    /// own lines the label's ink crosses, the plate, the other own lines, the arrowhead (from
+    /// `headAt`), then the glyphs. A message label sits LABEL_LIFT above its own line, so its ink
+    /// does not reach that line and the plate comes first in the group: the message's own line and
+    /// arrowhead stay drawn on top of the plate's padding. An earlier message's filled arrowhead is
+    /// cut out of the plate, and so is every earlier label's ink box in `earlierInks` (review 1372:
+    /// a frame tab label just above a message row), the flowchart's holes.
+    private static void emitLabelLines(List<Shape> shapes, List<String> runs, String textColor,
+                                       List<Shape> painted, int headAt, List<double[]> earlierInks) {
+        double[] box = LabelPlate.inkBox(runs);
+        // Plan 3e1104cf: every plain label, crossed or not, unless its cut-outs are too many to
+        // compose (review 1381; then it is drawn unplated, as before).
+        boolean plated = box != null && LabelPlate.place(shapes, 0, headAt, box, painted, 1.0, earlierInks);
+        for (String d : runs) {
+            shapes.add(plated ? LabelPlate.text(d) : new GlyphRun(d, textColor));
+        }
+    }
+
+    /// The y at which a self-message on row `y` returns to its lifeline: the hook's lower segment
+    /// and its arrowhead. Shared by the hook's drawing and the end of an open self-call's activation
+    /// bar (plan bdd2b2a8), so the two cannot drift apart.
+    private static double selfHookReturnY(double y) {
+        return y + ROW_H / 2;
     }
 
     /// A self-message `A ->> A`: a three-segment hook off the lifeline — out right SELF_W, down
     /// ROW_H/2, back left into the lifeline with a LEFT-pointing arrowhead (filled triangle for a
     /// call, open V for a reply) — plus a left-aligned label just right of the hook's outer edge.
     private static void emitSelfMessage(List<Shape> shapes, double x, double y, SeqMessage m,
-                                        MessageLabel label, String stroke, String textColor, double canvasW) {
+                                        MessageLabel label, String stroke, String textColor, double canvasW,
+                                        List<Shape> painted, List<double[]> earlierInks) {
         double outX = x + SELF_W;
-        double yb = y + ROW_H / 2;
+        double yb = selfHookReturnY(y);
         shapes.add(new Line(x, y, outX, y, stroke, MSG_WIDTH));            // out right
         shapes.add(new Line(outX, y, outX, yb, stroke, MSG_WIDTH));        // down
+        int headAt;   // where the arrowhead starts (LabelPlate.place, review 1335)
         if (m.reply()) {
             shapes.add(new Line(outX, yb, x, yb, stroke, MSG_WIDTH));      // back left (full, open V)
+            headAt = shapes.size();
             shapes.add(new Line(x, yb, x + V_DX, yb - V_DY, stroke, MSG_WIDTH));
             shapes.add(new Line(x, yb, x + V_DX, yb + V_DY, stroke, MSG_WIDTH));
         } else {
             double baseX = x + ARROW_LEN;   // line stops at the arrow base (left-pointing triangle)
             shapes.add(new Line(outX, yb, baseX, yb, stroke, MSG_WIDTH));
+            headAt = shapes.size();
             String d = "M " + fmt(x) + " " + fmt(yb)
                 + " L " + fmt(baseX) + " " + fmt(yb - ARROW_HALF_W)
                 + " L " + fmt(baseX) + " " + fmt(yb + ARROW_HALF_W)
@@ -935,14 +1053,16 @@ public final class SequenceLayout {
             double runX = clamp(outX + LABEL_GAP, label.width(), canvasW);
             MathLabel.emit(label.math(), runX, baseline, textColor, MSG_LABEL_SIZE, FONT, shapes);
         } else {
+            List<String> runs = new ArrayList<>();
             for (LabelLine line : label.lines()) {
                 double runX = clamp(outX + LABEL_GAP, line.width(), canvasW);
                 String d = FONT.textPathD(line.text(), runX, baseline, MSG_LABEL_SIZE);
                 if (!d.isBlank()) {
-                    shapes.add(new GlyphRun(d, textColor));
+                    runs.add(d);
                 }
                 baseline += FONT.lineHeight(MSG_LABEL_SIZE);
             }
+            emitLabelLines(shapes, runs, textColor, painted, headAt, earlierInks);
         }
     }
 
@@ -1302,20 +1422,26 @@ public final class SequenceLayout {
         return x;
     }
 
-    /// One activation frame on an actor's lifeline: the actor's column `index`, the y where the bar
-    /// STARTS (a call arrived), the y where it ENDS (its matching reply — or `contentBottom` if the
-    /// call was never replied to), and the nesting `depth` (0 = the base bar centred on the lifeline;
-    /// each concurrent activation of the same actor steps +ACT_OFFSET right so overlapping bars stay
-    /// visible). Mutable in `endY` alone: it is filled in when the reply is seen, else left at the
-    /// diagram bottom (the unbalanced-call close). Layout-internal, never emitted directly.
+    /// One activation frame on an actor's lifeline: the actor's column `index`, the drawn index of
+    /// the call that opened it (`startIdx`), the y where the bar STARTS (a call arrived), the y where
+    /// it ENDS (its matching reply — or, if the call was never replied to, where its own hook returns
+    /// for a self-call, else the row of its actor's last message, or a stub when there is none
+    /// after the call; never below the actor's lifeline end: plan bdd2b2a8), and the nesting
+    /// `depth` (0 = the base bar centred on the lifeline; each concurrent activation of the same
+    /// actor steps +ACT_OFFSET right so overlapping bars stay visible). Mutable in `endY` and `depth`:
+    /// `endY` is filled in when the reply is seen, else resolved after the walk (the unbalanced-call
+    /// close); `depth` starts as the push-time count and is recomputed once every end is final.
+    /// Layout-internal, never emitted directly.
     private static final class Activation {
         final int actor;
+        final int startIdx;
         final double startY;
         double endY;
-        final int depth;
+        int depth;
 
-        Activation(int actor, double startY, double endY, int depth) {
+        Activation(int actor, int startIdx, double startY, double endY, int depth) {
             this.actor = actor;
+            this.startIdx = startIdx;
             this.startY = startY;
             this.endY = endY;
             this.depth = depth;
@@ -1327,7 +1453,7 @@ public final class SequenceLayout {
         if (!Double.isFinite(v)) {
             v = 0.0;
         }
-        double r = Math.round(v * 1000.0) / 1000.0;
-        return r == Math.rint(r) ? Long.toString((long) r) : Double.toString(r);
+        double r = NumberFormat.round3(v);
+        return r == Math.rint(r) ? NumberFormat.whole(r) : Double.toString(r);
     }
 }

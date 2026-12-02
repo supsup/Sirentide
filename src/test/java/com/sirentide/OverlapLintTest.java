@@ -100,6 +100,7 @@ class OverlapLintTest {
         assertEquals(Outcome.OK, r.diagnostics().outcome());
         assertEquals("", r.diagnostics().detail(), r.diagnostics().detail());
         assertTrue(r.svg().contains("data-sirentide-role=\"message\""), "the sequence still renders its messages");
+        assertTrue(r.svg().contains("data-sirentide-id=\"Alice-Bob-1\""), "control: the ping message is drawn");
         assertEquals(Sirentide.renderWithDiagnostics(SEQUENCE_BLOCKS).svg(), r.svg(),
             "the lint never changes the repaired figure");
     }
