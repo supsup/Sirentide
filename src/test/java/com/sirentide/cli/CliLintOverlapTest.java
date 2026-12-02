@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.sirentide.api.Sirentide;
 import com.sirentide.cli.CliRun.Captured;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
@@ -68,6 +69,28 @@ class CliLintOverlapTest {
     }
 
     @Test
+    void actualLaneLiveFlowchartReportsItsTwoCancelledEdgesOnlyWhenLintIsRequested() throws Exception {
+        String dsl;
+        try (InputStream in = getClass().getResourceAsStream("/flowchart-diamond-lane-live.mmd")) {
+            assertTrue(in != null, "canonical actual source must be present");
+            dsl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        assertTrue(dsl.contains("X -->|stop and removal confirmed| CA[cancelled]"));
+        assertTrue(dsl.contains("X -->|stop or removal unknown| CU["));
+        Captured strict = runWithStdin(dsl, "render", "-", "--lint-overlap", "--strict");
+        assertEquals(1, strict.exitCode(), strict.err());
+        assertTrue(strict.err().contains("edge:X-CA x edge:X-CU"), strict.err());
+        Captured caveat = runWithStdin(dsl, "render", "-", "--lint-overlap");
+        assertEquals(0, caveat.exitCode(), caveat.err());
+        assertTrue(caveat.err().contains("edge:X-CA x edge:X-CU"), caveat.err());
+        Captured plain = runWithStdin(dsl, "render", "-", "--strict");
+        assertEquals(0, plain.exitCode(), plain.err());
+        assertFalse(plain.err().contains("text overlap"), plain.err());
+        assertEquals(plain.out(), strict.out());
+        assertEquals(plain.out(), caveat.out());
+    }
+
+    @Test
     void batchCarriesTheFlagPerRecord() throws IOException {
         byte[] in = (CLEAN + "\0" + COLLIDING).getBytes(StandardCharsets.UTF_8);
         Captured c = runWithStdin(in, "render", "--batch", "--lint-overlap", "--strict");
@@ -78,19 +101,18 @@ class CliLintOverlapTest {
         assertEquals(0, off.exitCode(), off.err());
     }
 
-    /// The committed golden `sequence-blocks` (not a copy of its DSL) used to carry a real 1.8 px
-    /// graze, the loop label "every retry" (`text@80,135`) into the message label "ping"
-    /// (`message:Alice-Bob-1`), pinned here as the natural CLI positive. Sirentide plan 3e1104cf
-    /// (review 1372) moved a frame's first normal message clear of its tab row and regenerated the
-    /// golden, so the pin is retired with OverlapLintTest#KNOWN_LINT_FINDINGS: the golden is now
-    /// clean under `--strict --lint-overlap`, and the lint still writes it unchanged.
+    /// The repaired sequence-blocks golden is clean with and without opt-in lint. Keep the exact
+    /// gallery source, ping anchor and golden/default-byte equality; synthetic positives and
+    /// frozen collision geometry retain independent coverage of findings.
     @Test
-    void theSequenceBlocksGoldenIsCleanUnderTheLint() throws Exception {
+    void theSequenceBlocksGoldenPassesStrictWithAndWithoutTheLint() throws Exception {
         String dsl = com.sirentide.GoldenSvgTest.fixtures().get("sequence-blocks");
         String golden = com.sirentide.GoldenSvgTest.golden("sequence-blocks");
         Captured lint = runWithStdin(dsl, "render", "-", "--strict", "--lint-overlap");
         assertEquals(0, lint.exitCode(), lint.err());
-        assertFalse(lint.err().contains("text overlap"), lint.err());
+        assertEquals("", lint.err());
+        assertTrue(lint.out().contains("data-sirentide-role=\"message\""), "the sequence still renders its messages");
+        assertTrue(lint.out().contains("data-sirentide-id=\"Alice-Bob-1\""), "control: the ping message is drawn");
         assertEquals(golden, lint.out(), "the lint never changes the golden SVG, which is still written");
         Captured plain = runWithStdin(dsl, "render", "-", "--strict");
         assertEquals(0, plain.exitCode(), plain.err());

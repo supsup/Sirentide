@@ -19,7 +19,6 @@ import com.sirentide.layout.Rect;
 import com.sirentide.layout.Shape;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /// The OPT-IN text-overlap lint (item 4 of Fixpoint's ruling on the cli-math-batch rebuild).
@@ -93,42 +92,30 @@ class OverlapLintTest {
     }
 
     @Test
-    void theSequenceBlocksGoldenNoLongerGrazes() {
-        // This was the one golden the lint flagged: the `loop` frame's label "every retry" sat 1.8 px
-        // into the "ping" message label below it (the frame's first message label grew up into the
-        // tab row). Sirentide plan 3e1104cf, review 1372, moves a frame's first normal message clear
-        // of its tab row (SequenceLayout.FRAME_LABEL_CLEAR) and regenerates the golden, which retires
-        // the finding. The lint must still see the frame label and the message label: the fixture
-        // keeps both, and the synthetic positives below keep the rule's teeth.
+    void theSequenceBlocksFigurePassesAfterTheFrameBandRepair() {
+        // Reserved frame-label bands remove the former loop-label/message-label graze. Keep the
+        // unchanged source as a clean regression; frozen actual collision geometry tests retain
+        // positive coverage independently of the repaired layout.
         RenderResult r = Sirentide.renderWithDiagnostics(SEQUENCE_BLOCKS, null, LINT);
+        assertEquals(Outcome.OK, r.diagnostics().outcome());
+        assertEquals("", r.diagnostics().detail(), r.diagnostics().detail());
+        assertTrue(r.svg().contains("data-sirentide-role=\"message\""), "the sequence still renders its messages");
         assertTrue(r.svg().contains("data-sirentide-id=\"Alice-Bob-1\""), "control: the ping message is drawn");
-        assertFalse(r.diagnostics().detail().contains("text overlap"), r.diagnostics().detail());
+        assertEquals(Sirentide.renderWithDiagnostics(SEQUENCE_BLOCKS).svg(), r.svg(),
+            "the lint never changes the repaired figure");
     }
 
-    /// The golden fixtures the lint is KNOWN to flag. None: the one there was, `sequence-blocks`
-    /// (loop label "every retry" 1.8 px into message label "ping"), was retired by the layout fix
-    /// of Sirentide plan 3e1104cf (review 1372), together with its CLI pin in CliLintOverlapTest.
-    /// Adding a name here hides a finding, so it needs the same review.
-    static final Set<String> KNOWN_LINT_FINDINGS = Set.of();
-
     @Test
-    void everyGoldenFixtureExceptTheKnownFindingPassesTheLint() {
+    void everyGoldenFixturePassesTheLint() {
         Map<String, String> fixtures = GoldenSvgTest.fixtures();
         assertEquals(32, fixtures.size(), "control: the sweep reaches the whole golden gallery");
-        assertTrue(fixtures.keySet().containsAll(KNOWN_LINT_FINDINGS), "every exclusion names a real fixture");
         int checked = 0;
         for (Map.Entry<String, String> e : fixtures.entrySet()) {
             String detail = Sirentide.renderWithDiagnostics(e.getValue(), null, LINT).diagnostics().detail();
-            if (KNOWN_LINT_FINDINGS.contains(e.getKey())) {
-                // Excluded from the CLEAN assertion, never from the check: it must still fire, so a
-                // stale exclusion cannot sit here hiding nothing.
-                assertTrue(detail.contains("text overlap"), e.getKey() + " no longer fires; retire the exclusion");
-                continue;
-            }
             assertFalse(detail.contains("text overlap"), e.getKey() + ": " + detail);
             checked++;
         }
-        assertEquals(fixtures.size() - KNOWN_LINT_FINDINGS.size(), checked);
+        assertEquals(fixtures.size(), checked);
     }
 
     // --- the rule, on synthetic geometry ------------------------------------------------------
