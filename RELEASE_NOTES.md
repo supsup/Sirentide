@@ -14,8 +14,8 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
   `Open`. The bare `Open : display name` spelling still sets the label directly.
   In sequence diagrams, `participant A as Alice` gives `A` a visible name, and both
   `Note` and `note` add annotations. Box labels wrap across additional rows, including
-  a long word that cannot fit on one row. The diagnostics report rejected sequence or state
-  statements and width-shortened labels on their rendered surfaces. `render --strict`
+  a long word that cannot fit on one row. The diagnostics report discarded flowchart, sequence
+  and state input, and labels shortened to fit their rendered surfaces. `render --strict`
   returns 1 for those caveats. An unsupported sequence frame keeps its own closing marker
   and reports the line where it was opened.
 

@@ -912,8 +912,11 @@ public final class Sirentide {
         }
         com.sirentide.parse.DslParser.FlowchartBodyCensus census =
             com.sirentide.parse.DslParser.flowchartBodyCensus(dsl);
-        if (census == null || census.dropped().isEmpty()) {
+        if (census == null) {
             return null;
+        }
+        if (census.dropped().isEmpty()) {
+            return graphInputCaveat("flowchart", census.alterations(), base);
         }
         com.sirentide.parse.DslParser.DroppedStatement first = census.dropped().get(0);
         String count = census.droppedTotal() == 1 ? "1 statement was"
@@ -930,8 +933,10 @@ public final class Sirentide {
         }
         String caveat = " Note: " + count + " dropped from this body and did not render; line "
             + first.line() + " uses " + first.reason() + ".";
-        return new Diagnostics(Outcome.OK, base.stage(), base.message() + caveat, first.line(),
+        Diagnostics dropped = new Diagnostics(Outcome.OK, base.stage(), base.message() + caveat, first.line(),
             base.detail().isEmpty() ? detail.toString() : base.detail() + "; " + detail);
+        Diagnostics combined = graphInputCaveat("flowchart", census.alterations(), dropped);
+        return combined == null ? dropped : combined;
     }
 
     /// The OK CAVEAT for a heatmap whose extension directives (plan f4d69e44) were MALFORMED: a
@@ -1008,12 +1013,25 @@ public final class Sirentide {
         if (!(ir instanceof Sequence) && !(ir instanceof StateDiagram)) {
             return null;
         }
-        var losses = com.sirentide.parse.DslParser.graphStatementLosses(dsl);
+        String diagramType = ir instanceof Sequence ? "sequence" : "state";
+        return graphInputCaveat(diagramType, com.sirentide.parse.DslParser.graphStatementLosses(dsl), base);
+    }
+
+    private static Diagnostics graphInputCaveat(String diagramType,
+            com.sirentide.parse.DslParser.StatementLosses losses, Diagnostics base) {
         if (losses == null || losses.total() == 0) {
             return null;
         }
         var first = losses.sample().getFirst();
-        String diagramType = ir instanceof Sequence ? "sequence" : "state";
+        String detail = describeGraphLosses(diagramType, losses);
+        int line = base.line() < 0 ? first.line() : Math.min(base.line(), first.line());
+        return new Diagnostics(Outcome.OK, base.stage(), base.message() + " Note: line "
+            + first.line() + " has a " + diagramType + " input issue (" + first.reason() + ").", line,
+            base.detail().isEmpty() ? detail : base.detail() + "; " + detail);
+    }
+
+    private static String describeGraphLosses(String diagramType,
+            com.sirentide.parse.DslParser.StatementLosses losses) {
         StringBuilder detail = new StringBuilder(diagramType).append(" input issue(s): ").append(losses.total());
         for (var issue : losses.sample()) {
             detail.append("; line ").append(issue.line()).append(": ").append(issue.text())
@@ -1023,9 +1041,7 @@ public final class Sirentide {
         if (omitted > 0) {
             detail.append("; (").append(omitted).append(" more not listed)");
         }
-        return new Diagnostics(Outcome.OK, base.stage(), base.message() + " Note: line "
-            + first.line() + " has " + first.reason() + ".", first.line(),
-            base.detail().isEmpty() ? detail.toString() : base.detail() + "; " + detail);
+        return detail.toString();
     }
 
     private static Diagnostics emptiedGraphDiagnostics(Diagram ir, String dsl) {
@@ -1042,13 +1058,16 @@ public final class Sirentide {
         if (census.dropped().isEmpty()) {
             // Nothing was DROPPED, yet nothing was declared either — every statement was a
             // directive, an empty `subgraph`, or otherwise contributed no node and no edge.
+            String detail = "emptied flowchart: " + census.statements() + " body statement(s), 0 dropped, "
+                + "0 nodes, 0 edges";
+            if (census.alterations().total() > 0) {
+                detail += "; " + describeGraphLosses("flowchart", census.alterations());
+            }
             return new Diagnostics(Outcome.PARSE_ERROR, STAGE_PARSE,
                 "This flowchart's body has " + wrote + " but declared no nodes and no edges, so the "
                     + "diagram rendered empty. Add at least one node or edge statement (for example "
                     + "`A[Start] --> B[End]`).",
-                census.firstStatementLine(),
-                "emptied flowchart: " + census.statements() + " body statement(s), 0 dropped, "
-                    + "0 nodes, 0 edges");
+                census.firstStatementLine(), detail);
         }
         com.sirentide.parse.DslParser.DroppedStatement first = census.dropped().get(0);
         StringBuilder detail = new StringBuilder("emptied flowchart: ")
