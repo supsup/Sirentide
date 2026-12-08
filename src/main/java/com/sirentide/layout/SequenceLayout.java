@@ -3,6 +3,7 @@ package com.sirentide.layout;
 import com.sirentide.api.MathFragmentRenderer;
 import com.sirentide.contract.SirentideRole;
 import com.sirentide.emit.NumberFormat;
+import com.sirentide.font.EmittedText;
 import com.sirentide.font.FontMetrics;
 import com.sirentide.ir.Divider;
 import com.sirentide.ir.SeqBlock;
@@ -191,7 +192,7 @@ public final class SequenceLayout {
         double maxHeadW = MIN_HEAD_W;
         for (int i = 0; i < n; i++) {
             index.put(actors.get(i), i);
-            String raw = actors.get(i);
+            String raw = seq.labelFor(actors.get(i));
             if (math != null && MathLabel.hasMath(raw)) {
                 // A math head name SKIPS ellipsization (a formula must not be cut mid-run); size the
                 // head box on the composite width.
@@ -200,7 +201,8 @@ public final class SequenceLayout {
                 headLabels[i] = raw;
                 headW[i] = Math.max(MIN_HEAD_W, m.width() + 2 * PAD_X);
             } else {
-                String label = FONT.ellipsize(raw, MAX_HEAD_LABEL_W, LABEL_SIZE);
+                String label = FONT.ellipsize(raw, MAX_HEAD_LABEL_W, LABEL_SIZE,
+                    EmittedText.ShortenedLabel.PARTICIPANT);
                 headLabels[i] = label;
                 headW[i] = Math.max(MIN_HEAD_W, FONT.runWidth(label, LABEL_SIZE) + 2 * PAD_X);
             }
@@ -715,8 +717,11 @@ public final class SequenceLayout {
                     return new MessageLabel(List.of(), mm, mm.width());
                 }
             }
+            if (bounded.truncated()) {
+                EmittedText.recordShortening(EmittedText.ShortenedLabel.MESSAGE);
+            }
             String display = FONT.ellipsize(text + (bounded.truncated() ? "…" : ""),
-                mathCap, MSG_LABEL_SIZE);
+                mathCap, MSG_LABEL_SIZE, EmittedText.ShortenedLabel.MESSAGE);
             double width = FONT.runWidth(display, MSG_LABEL_SIZE);
             return new MessageLabel(List.of(new LabelLine(display, width)), null, width);
         }
@@ -766,6 +771,7 @@ public final class SequenceLayout {
             }
         }
         if (start < text.length() || bounded.truncated()) {
+            EmittedText.recordShortening(EmittedText.ShortenedLabel.MESSAGE);
             int last = lines.size() - 1;
             String tail = last >= 0 ? lines.get(last).text() : "";
             String display = FONT.ellipsize(tail + "…", cap, MSG_LABEL_SIZE);
@@ -950,7 +956,7 @@ public final class SequenceLayout {
         if (idxs.isEmpty() || note.text() == null) {
             return null;
         }
-        String display = FONT.ellipsize(note.text(), MAX_NOTE_W, NOTE_SIZE);
+        String display = FONT.ellipsize(note.text(), MAX_NOTE_W, NOTE_SIZE, EmittedText.ShortenedLabel.NOTE);
         double textW = FONT.runWidth(display, NOTE_SIZE);
         double contentW = textW + 2 * NOTE_PAD_X;
         double left;
@@ -1108,8 +1114,11 @@ public final class SequenceLayout {
         if (bounded.text().isEmpty()) {
             return null;
         }
+        if (bounded.truncated()) {
+            EmittedText.recordShortening(EmittedText.ShortenedLabel.FRAME);
+        }
         return FONT.ellipsize(bounded.text() + (bounded.truncated() ? "…" : ""),
-            MAX_FRAME_LABEL_W, TAB_SIZE);
+            MAX_FRAME_LABEL_W, TAB_SIZE, EmittedText.ShortenedLabel.FRAME);
     }
 
     /// A child can widen for its own labels even when its messages use just one actor. Propagate

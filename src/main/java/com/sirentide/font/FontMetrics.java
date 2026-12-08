@@ -168,6 +168,16 @@ public final class FontMetrics {
         return kept.append(ellipsis).toString();
     }
 
+    /// Uses the same width oracle and records a real loss if this is an armed diagnostic render.
+    public String ellipsize(String text, double maxWidthPx, double fontSizePx,
+                            EmittedText.ShortenedLabel surface) {
+        String fitted = ellipsize(text, maxWidthPx, fontSizePx);
+        if (text != null && !text.equals(fitted)) {
+            EmittedText.recordShortening(surface);
+        }
+        return fitted;
+    }
+
     // -- text as paths (glyph outlines) -----------------------------------------
 
     /// Render a run of text as an SVG path `d` string: each glyph's outline positioned along the

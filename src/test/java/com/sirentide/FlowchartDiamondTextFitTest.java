@@ -75,11 +75,8 @@ class FlowchartDiamondTextFitTest {
                     assertEquals(source.label(), shown, "complete original decision at source index " + i);
                     contained(s, i);
                 } else {
-                    // Existing non-diamond truncation stays permitted, but order must still match.
-                    String prefix = shown.endsWith("…") ? shown.substring(0, shown.length() - 1) : shown;
-                    assertFalse(prefix.isEmpty(), "nonblank canonical node cannot disappear");
-                    assertTrue(source.label().startsWith(prefix), "actual group must match source index " + i);
-                    if (!shown.endsWith("…")) assertEquals(source.label(), shown);
+                    assertEquals(source.label().replace(" ", ""), shown.replace(" ", ""),
+                        "complete original node label in source order at index " + i);
                 }
             }
             assertEquals(List.of("C", "X", "D"), decisions,
@@ -185,7 +182,7 @@ class FlowchartDiamondTextFitTest {
     }
 
     @Test
-    void blankLabelsHaveFiniteDiamondsAndRectangularTruncationIsUnchanged() {
+    void blankLabelsHaveFiniteDiamondsAndLongBoxLabelsWrapCompletely() {
         for (String direction : DIRECTIONS) {
             for (String label : List.of("", "   ")) {
                 Snapshot s = snapshot(single(direction, label), null, 0);
@@ -194,12 +191,18 @@ class FlowchartDiamondTextFitTest {
                 assertTrue(s.nodes.get(0).ink().isEmpty());
                 DiamondInkOracle.diamond(s.nodes.get(0).outline());
             }
-            Snapshot rect = snapshot("flowchart " + direction + "\n A[" + LONG_WORD + "]\n", null, 0);
-            assertEquals("rect", rect.nodes.get(0).primaryTag());
-            Rect box = Group.flatten(rect.groups.get(0).members()).stream()
-                .filter(Rect.class::isInstance).map(Rect.class::cast).findFirst().orElseThrow();
-            assertTrue(box.width() <= 208.0 + .5, "existing non-diamond 180+padding bound");
-            assertTrue(rect.corpus.contains("…"), "diamond completeness does not change rectangle policy");
+            for (String label : List.of(LONG_WORD.repeat(2), LONG_PROSE + " " + LONG_PROSE)) {
+                Snapshot rect = snapshot("flowchart " + direction + "\n A[" + label + "]\n", null, 0);
+                assertEquals("rect", rect.nodes.getFirst().primaryTag());
+                Rect box = Group.flatten(rect.groups.getFirst().members()).stream()
+                    .filter(Rect.class::isInstance).map(Rect.class::cast).findFirst().orElseThrow();
+                assertTrue(box.width() <= 208.5, "existing 180px content width and padding bound");
+                assertTrue(rect.text.getFirst().size() > 3, "overflow must occupy additional drawn rows");
+                assertEquals(label.replace(" ", ""), String.join("", rect.text.getFirst()).replace(" ", ""));
+                assertFalse(rect.corpus.contains("…"));
+                Snapshot rounded = snapshot("flowchart " + direction + "\n A(" + label + ")\n", null, 0);
+                assertEquals(rect.text.getFirst(), rounded.text.getFirst(), "the rounded box retains the same text");
+            }
         }
     }
 

@@ -655,11 +655,28 @@ public final class Sirentide {
         if (dropped != null) {
             ok = dropped;
         }
+        Diagnostics graph = graphStatementCaveat(ir, dsl, ok);
+        if (graph != null) {
+            ok = graph;
+        }
         Diagnostics heat = heatmapInputCaveat(ir, dsl, ok);
         if (heat != null) {
             ok = heat;
         }
-        return withFontCoverageCaveat(ok);
+        return withFontCoverageCaveat(withShortenedLabels(ok));
+    }
+
+    private static Diagnostics withShortenedLabels(Diagnostics base) {
+        var surfaces = com.sirentide.font.EmittedText.shortenedLabels();
+        if (surfaces.isEmpty()) {
+            return base;
+        }
+        String labels = surfaces.stream().map(com.sirentide.font.EmittedText.ShortenedLabel::description)
+            .collect(java.util.stream.Collectors.joining(", "));
+        String detail = "shortened layout labels: " + labels;
+        return new Diagnostics(Outcome.OK, base.stage(),
+            base.message() + " Note: the diagram shortened text to fit: " + labels + ".",
+            base.line(), base.detail().isEmpty() ? detail : base.detail() + "; " + detail);
     }
 
     /// The cap on how many distinct out-of-coverage code points a coverage caveat names (plan
@@ -984,6 +1001,30 @@ public final class Sirentide {
         String caveat = " Note: " + count + " not drawn as written; line " + first.line() + " "
             + first.issue() + ".";
         return new Diagnostics(Outcome.OK, base.stage(), base.message() + caveat, first.line(),
+            base.detail().isEmpty() ? detail.toString() : base.detail() + "; " + detail);
+    }
+
+    private static Diagnostics graphStatementCaveat(Diagram ir, String dsl, Diagnostics base) {
+        if (!(ir instanceof Sequence) && !(ir instanceof StateDiagram)) {
+            return null;
+        }
+        var losses = com.sirentide.parse.DslParser.graphStatementLosses(dsl);
+        if (losses == null || losses.total() == 0) {
+            return null;
+        }
+        var first = losses.sample().getFirst();
+        String diagramType = ir instanceof Sequence ? "sequence" : "state";
+        StringBuilder detail = new StringBuilder(diagramType).append(" input issue(s): ").append(losses.total());
+        for (var issue : losses.sample()) {
+            detail.append("; line ").append(issue.line()).append(": ").append(issue.text())
+                .append(" -- ").append(issue.reason());
+        }
+        int omitted = losses.total() - losses.sample().size();
+        if (omitted > 0) {
+            detail.append("; (").append(omitted).append(" more not listed)");
+        }
+        return new Diagnostics(Outcome.OK, base.stage(), base.message() + " Note: line "
+            + first.line() + " has " + first.reason() + ".", first.line(),
             base.detail().isEmpty() ? detail.toString() : base.detail() + "; " + detail);
     }
 

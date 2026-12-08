@@ -6,6 +6,19 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
 
 ---
 
+## Unreleased
+
+- *2026-12-08.* **State, sequence and flowchart labels (plan c892e2e5).**
+  Explicit `state Open : waits for a reply` puts the description below the name inside the
+  same box. `state "Ready" as Open` sets the display name while transitions keep using
+  `Open`. The bare `Open : display name` spelling still sets the label directly.
+  In sequence diagrams, `participant A as Alice` gives `A` a visible name, and both
+  `Note` and `note` add annotations. Box labels wrap across additional rows, including
+  a long word that cannot fit on one row. The diagnostics report rejected sequence or state
+  statements and width-shortened labels on their rendered surfaces. `render --strict`
+  returns 1 for those caveats. An unsupported sequence frame keeps its own closing marker
+  and reports the line where it was opened.
+
 ## **0.6.0** — IN PROGRESS
 
 Development after the immutable 0.5.0 release belongs to the 0.6.0 line. No

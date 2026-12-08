@@ -125,11 +125,10 @@ public final class LabelSurfaces {
                 }
             }
             case com.sirentide.ir.Sequence sq -> {
-                // actors ARE the displayed lifeline captions. SeqMessage.from/to and
-                // SeqLifecycle.actor merely REFERENCE them, so validating the actor list
-                // covers the text exactly once instead of three times.
-                for (int i = 0; i < nz(sq.actors()).size(); i++) {
-                    add(out, "sequence.actor[" + i + "]", nz(sq.actors()).get(i));
+                // Messages and lifecycle events refer to actor ids. Validate the display
+                // name, which can come from an explicit participant alias.
+                for (int i = 0; i < sq.actors().size(); i++) {
+                    add(out, "sequence.actor[" + i + "]", sq.labelFor(sq.actors().get(i)));
                 }
                 for (int i = 0; i < nz(sq.messages()).size(); i++) {
                     add(out, "sequence.message[" + i + "]", nz(sq.messages()).get(i).label());
@@ -286,6 +285,7 @@ public final class LabelSurfaces {
             var n = nz(f.nodes()).get(i);
             // A node has a real id, so use it: a stable identity a human can find in source.
             add(out, prefix + "node:" + n.id(), n.label());
+            addPlain(out, prefix + "node-description:" + n.id(), n.description());
         }
         for (int i = 0; i < nz(f.edges()).size(); i++) {
             var e = nz(f.edges()).get(i);

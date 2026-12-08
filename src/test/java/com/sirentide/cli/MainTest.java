@@ -307,6 +307,36 @@ class MainTest {
     }
 
     @Test
+    void strictGatesGraphLossesForRawAndMarkdownAndKeepsCleanDiagramSupport() throws IOException {
+        record Fixture(String source, String caveat) {}
+        for (Fixture fixture : List.of(
+            new Fixture("sequence\nA -> B: start\nopt optional\nB --> A: answer\nend\n",
+                "unsupported sequence frame opt"),
+            new Fixture("state\nA --> B: " + "width limit ".repeat(20) + "\n",
+                "shortened layout labels: edge or transition label"),
+            new Fixture("state\nA --> B\nstate A : waits here\nstate \"Ready\" as B\n", ""),
+            new Fixture("sequence\nparticipant A as Alice\nA -> B: request\nNote over A,B: ready\n", "")
+        )) {
+            boolean clean = fixture.caveat().isEmpty();
+            Path md = writeMd("graph-loss.md", "```sirentide\n" + fixture.source() + "```\n");
+            for (boolean markdown : List.of(false, true)) {
+                Path output = tmp.resolve("graph-loss.svg");
+                Files.deleteIfExists(output);
+                Captured result = markdown
+                    ? run("render", md.toString(), "-o", output.toString(), "--strict")
+                    : runWithStdin(fixture.source(), "render", "-", "-o", output.toString(), "--strict");
+                assertEquals(clean ? 0 : 1, result.exitCode, result.err);
+                assertTrue(Files.exists(output), "a successful bake still writes its SVG");
+                if (clean) {
+                    assertEquals("", result.err);
+                } else {
+                    assertTrue(result.err.contains(fixture.caveat()), result.err);
+                }
+            }
+        }
+    }
+
+    @Test
     void strictDoesNotManufactureAFailureOnACleanRender() throws IOException {
         // THE CONTROL Fixpoint required with the flag, and the reason is the same one that makes
         // the silence control load-bearing: a gate that fires on every render is not a gate.
