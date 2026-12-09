@@ -15,9 +15,16 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
   In sequence diagrams, `participant A as Alice`, `create participant A as Alice` and
   `create actor A as Alice` give `A` a visible name, and both `Note` and `note` add annotations.
   Box labels wrap across additional rows, including a long word that cannot fit on one row.
-  The diagnostics report discarded flowchart, sequence
-  and state input, and labels shortened to fit their rendered surfaces. `render --strict`
-  returns 1 for those caveats, including unsupported state directives and flowchart edge syntax.
+  The diagnostics now report the discarded input listed here, and labels shortened to fit their
+  rendered surfaces, and `render --strict` returns 1 for each. State diagrams: accessibility and
+  direction directives, `note`, `hide`, `show`, `classDef` and `class` lines, an inline `:::`
+  class, and a bare `--`. Flowcharts: `--o` and `--x` edges, edge text written between dashes
+  (`A -- text --> B` or `A-- text -->B`; it is refused, not read as a label, so write
+  `A -->|text| B`), `:::` classes and a trailing `;`. Sequence diagrams: a malformed `create`
+  alias, and activation sigils that disagree with the rendered implicit bars.
+  This is not every unsupported spelling in these three families. For example a state line
+  written with `->`, `==>` or `-.->`, a sequence `<<->>` arrow or a trailing `;` on a message,
+  and an arrow inside a frame label are still read as names, with no caveat (plan `03e56b1f`).
   Sequence activation sigils that agree with the rendered implicit bars pass strict rendering.
   An unsupported sequence frame keeps its own closing marker and reports the line where it was opened.
 
