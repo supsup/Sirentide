@@ -315,10 +315,13 @@ class MainTest {
             new Fixture("state\nA --> B: " + "width limit ".repeat(20) + "\n",
                 "shortened layout labels: edge or transition label"),
             new Fixture("state\n[*] --> A\nA --> B\ndirection LR\n", "direction LR"),
+            new Fixture("state\nA --> B\naccTitle: Diagram title\n", "accTitle: Diagram title"),
             new Fixture("flowchart TD\nC --> D\nA --o B\n", "A --o B"),
+            new Fixture("flowchart TD\nC --> D\nA-- text -->B\n", "A-- text -->B"),
             new Fixture("sequence\nA ->>+B: hi\nB -->>-A: ok\n", ""),
             new Fixture("sequence\nA ->>-B: hi\n", "activation disagrees with implicit bars"),
             new Fixture("state\nA --> B\nstate A : waits here\nstate \"Ready\" as B\n", ""),
+            new Fixture("sequence\ncreate actor D as Donald\nA ->> D: spawn\n", ""),
             new Fixture("sequence\nparticipant A as Alice\nA -> B: request\nNote over A,B: ready\n", "")
         )) {
             boolean clean = fixture.caveat().isEmpty();

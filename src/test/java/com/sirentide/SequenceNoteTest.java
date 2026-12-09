@@ -130,10 +130,25 @@ class SequenceNoteTest {
     }
 
     @Test
+    void createActorKindPreservesIdentityAndAlias() {
+        String source = "sequence\nA ->> B: hi\ncreate actor D as \"Donald ->> on call: East\"\n"
+            + "A ->> D: spawn\ncreate actor E\nD ->> E: spawn\ndestroy D\n";
+        Sequence s = parse(source);
+        assertEquals(List.of("A", "B", "D", "E"), s.actors());
+        assertEquals("Donald ->> on call: East", s.labelFor("D"));
+        assertEquals("E", s.labelFor("E"));
+        assertEquals(List.of(new SeqLifecycle("D", true, 1), new SeqLifecycle("E", true, 2),
+            new SeqLifecycle("D", false, 3)), s.lifecycles());
+        assertEquals("D", s.messages().get(1).to());
+        assertEquals("E", s.messages().get(2).to());
+        assertEquals(0, DslParser.graphStatementLosses(source).total());
+    }
+
+    @Test
     void aMalformedCreateAliasDoesNotRegisterAParticipant() {
-        String source = "sequence\nA ->> B : hi\ncreate participant C as\n";
+        String source = "sequence\nA ->> B : hi\ncreate participant C as\ncreate actor D as\n";
         assertEquals(List.of("A", "B"), parse(source).actors());
-        assertEquals(1, DslParser.graphStatementLosses(source).total());
+        assertEquals(2, DslParser.graphStatementLosses(source).total());
     }
 
     @Test

@@ -164,10 +164,14 @@ class FlowchartEdgeTypeTest {
 
     @Test
     void unsupportedEdgeAndStatementSyntaxCannotMintLiteralIds() {
-        String control = "flowchart TD\nC[an --o label; with ::: text] --> D\nTwo Words Bare\nA--B\n";
+        String control = "flowchart TD\nC[an --o label; with ::: text and .->] --> D\n"
+            + "Two Words Bare\nA--B\nA-- standalone\nD --> A-- destination\n"
+            + "A--B -->|literal -- text .->| D\n";
         assertEquals(0, DslParser.flowchartBodyCensus(control).droppedTotal());
         for (String unsupported : List.of("A --o B", "A --x B", "A--oB", "A --ochild", "A o--o B",
-                "A -- text --> B", "A --> B;", "A:::foo --> C", "A:::foo[caption] --> C")) {
+                "A -- text --> B", "A-- text -->B", "A== text ==>B", "A-. text .->B",
+                "A --> B-- text -->C", "A -->|accepted| B-- text -->C",
+                "A --> B;", "A:::foo --> C", "A:::foo[caption] --> C")) {
             String source = control + unsupported + "\n";
             assertEquals(parse(control), parse(source), unsupported);
             assertEquals(1, DslParser.flowchartBodyCensus(source).droppedTotal(), unsupported);

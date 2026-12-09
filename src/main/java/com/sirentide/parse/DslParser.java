@@ -1272,7 +1272,7 @@ public final class DslParser {
                 // No edge operator at top level → the whole line is a lone node declaration. A
                 // bracket-swallowed arrow (`A[Start --> B[End]`) lands here too and drops via the
                 // endpoint validator (nested `[` → malformed), NOT as a plausible node.
-                Endpoint node = parseEndpoint(line);
+                Endpoint node = parseEndpoint(line, false);
                 if (node == null) {
                     if (sink != null) {
                         sink.drop(i, line, REASON_NODE, false);
@@ -1311,7 +1311,7 @@ public final class DslParser {
             // Tokenize the chain: endpoints[0..k] separated by k arrows, each arrow carrying an
             // OPTIONAL leading `|label|` that annotates only its hop. The head endpoint precedes the
             // first arrow; each subsequent segment is `[|label|] endpoint`.
-            Endpoint head = parseEndpoint(line.substring(0, arrows.get(0).pos()));
+            Endpoint head = parseEndpoint(line.substring(0, arrows.get(0).pos()), true);
             if (head == null) {
                 if (sink != null) {
                     sink.drop(i, line, REASON_ENDPOINT, false);
@@ -1327,7 +1327,8 @@ public final class DslParser {
             for (int k = 0; k < arrows.size(); k++) {
                 // The segment starts AFTER this operator (its own length, not a fixed 3 — `-.->` is 4).
                 int segStart = arrows.get(k).pos() + arrows.get(k).len();
-                int segEnd = (k + 1 < arrows.size()) ? arrows.get(k + 1).pos() : line.length();
+                boolean beforeEdge = k + 1 < arrows.size();
+                int segEnd = beforeEdge ? arrows.get(k + 1).pos() : line.length();
                 String seg = line.substring(segStart, segEnd).strip();
                 String label = null;
                 if (seg.startsWith("|")) {
@@ -1342,7 +1343,7 @@ public final class DslParser {
                     shortened |= raw.length() > MAX_LABEL_LEN;
                     seg = seg.substring(close + 1).strip();
                 }
-                Endpoint ep = parseEndpoint(seg);
+                Endpoint ep = parseEndpoint(seg, beforeEdge);
                 if (ep == null) {
                     dropped = true;   // any malformed endpoint drops the whole line (never half-drawn)
                     dropReason = REASON_ENDPOINT;
@@ -2540,11 +2541,21 @@ public final class DslParser {
     private static final Pattern UNPARSED_EDGE = Pattern.compile(
         "(?<!\\S)(?:--[ox]|[ox]--|(?:--|-\\.|==)(?!\\S))|--[ox](?=\\s|[A-Z]|$)");
 
+    // Before another edge operator, a two-character opener attached to the id can start an
+    // unsupported edge-text clause (A-- text -->B). Keep the same spelling in a standalone id.
+    private static final Pattern ATTACHED_EDGE_TEXT = Pattern.compile("(?:--|-\\.|==)(?=\\s+\\S)");
+
     private static boolean hasUnparsedGraphSyntax(String id) {
         return id.indexOf(';') >= 0 || id.contains(":::") || UNPARSED_EDGE.matcher(id).find();
     }
 
-    private static Endpoint parseEndpoint(String tok) {
+    private static boolean hasUnparsedFlowEndpointSyntax(String id, boolean beforeEdge) {
+        // The dotted text form ends with .-> rather than a complete -.-> operator.
+        return hasUnparsedGraphSyntax(id) || id.contains(".->")
+            || (beforeEdge && ATTACHED_EDGE_TEXT.matcher(id).find());
+    }
+
+    private static Endpoint parseEndpoint(String tok, boolean beforeEdge) {
         tok = tok.strip();
         if (tok.isEmpty()) {
             return null;
@@ -2568,7 +2579,7 @@ public final class DslParser {
         if (open < 0) {
             // Bare id: no delimiter. A trailing `#hex` on a bare id is ambiguous (a colour, or part of
             // a multi-word id?) → DROP rather than guess. Any other bare token stays a plain id.
-            if (trailingHex(tok) != null || hasUnparsedGraphSyntax(tok)) {
+            if (trailingHex(tok) != null || hasUnparsedFlowEndpointSyntax(tok, beforeEdge)) {
                 return null;
             }
             return new Endpoint(tok, null, null, null);   // bare id, default colour
@@ -2619,7 +2630,7 @@ public final class DslParser {
         }
         int openLen = closeStr.length();   // the opener is the same length as its closer (1 or 2)
         String id = tok.substring(0, open).strip();
-        if (id.isEmpty() || hasUnparsedGraphSyntax(id)) {
+        if (id.isEmpty() || hasUnparsedFlowEndpointSyntax(id, beforeEdge)) {
             return null;
         }
         int close = shapeCloser(tok, open + openLen, closeStr);
@@ -2914,8 +2925,9 @@ public final class DslParser {
     private static final String KW_NOTE = "note";
     private static final String KW_CREATE = "create";
     private static final String KW_DESTROY = "destroy";
-    /// An optional `participant` filler after `create`/`destroy` (mermaid `create participant X`).
+    /// Optional kind keywords after lifecycle verbs.
     private static final String KW_PARTICIPANT = "participant";
+    private static final String KW_ACTOR = "actor";
 
     /// Registers a participant id in declaration order and optionally assigns an independent label.
     private static boolean declareSequenceParticipant(String line, LinkedHashSet<String> actors,
@@ -3002,7 +3014,7 @@ public final class DslParser {
         if (!directive[0].equals(KW_CREATE)) {
             return false;
         }
-        String[] declaration = splitKeyword(stripParticipant(directive[1]));
+        String[] declaration = splitKeyword(stripLifecycleKind(directive[1], true));
         return splitKeyword(declaration[1])[0].equals("as");
     }
 
@@ -3029,7 +3041,7 @@ public final class DslParser {
             }
             case KW_CREATE -> {
                 // A create declaration introduces the actor and can name a separate display alias.
-                String rawActor = stripParticipant(kwRest[1]);
+                String rawActor = stripLifecycleKind(kwRest[1], true);
                 String[] declaration = splitKeyword(rawActor);
                 if (splitKeyword(declaration[1])[0].equals("as")) {
                     String actor = registerSequenceParticipant(declaration[0], declaration[1], actors,
@@ -3057,7 +3069,7 @@ public final class DslParser {
             case KW_DESTROY -> {
                 // `destroy [participant] X` ends an ALREADY-REGISTERED actor's lifeline. An unknown /
                 // empty actor is inert (destroying a non-existent participant is meaningless).
-                String rawActor = stripParticipant(kwRest[1]).strip();
+                String rawActor = stripLifecycleKind(kwRest[1], false);
                 String actor = cap(rawActor);
                 if (!actor.isEmpty() && actors.contains(actor)) {
                     lifecycles.add(new SeqLifecycle(actor, false, atMsg));
@@ -3087,15 +3099,12 @@ public final class DslParser {
         }
     }
 
-    /// Strips an optional leading `participant ` filler token (mermaid `create participant X` ==
-    /// `create X`). A bare id (no filler) is returned unchanged.
-    private static String stripParticipant(String rest) {
+    /// Strips the optional kind keyword before the id. Mermaid accepts `actor` as a creation kind.
+    private static String stripLifecycleKind(String rest, boolean create) {
         String s = rest.strip();
-        if (s.equals(KW_PARTICIPANT)) {
-            return "";
-        }
-        if (s.startsWith(KW_PARTICIPANT + " ") || s.startsWith(KW_PARTICIPANT + "\t")) {
-            return s.substring(KW_PARTICIPANT.length()).strip();
+        String[] kindAndId = splitKeyword(s);
+        if (kindAndId[0].equals(KW_PARTICIPANT) || (create && kindAndId[0].equals(KW_ACTOR))) {
+            return kindAndId[1];
         }
         return s;
     }
@@ -3562,7 +3571,7 @@ public final class DslParser {
             List<Integer> arrows = topLevelArrows(edgesPart);
             if (arrows.isEmpty()) {
                 String[] statement = splitKeyword(edgesPart);
-                if (isReservedDirectiveLine(statement)
+                if (isReservedDirectiveLine(splitKeyword(line))
                     || (STATE_DIRECTIVES.contains(statement[0]) && !statement[1].isEmpty())) {
                     stateLoss(sink, i, line, "an unsupported state directive was ignored", true);
                     continue;

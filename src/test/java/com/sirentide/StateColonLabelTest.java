@@ -126,6 +126,20 @@ class StateColonLabelTest {
     }
 
     @Test
+    void accessibilityDirectivesKeepTheirColonAndNeverRegisterStates() {
+        String control = "state\nOpen --> Closed: accTitle: go\nOpen : accDescr: open\n";
+        String source = control + "accTitle: My title\naccDescr:My description\n";
+        assertEquals(DslParser.parse(control), DslParser.parse(source));
+        var losses = DslParser.graphStatementLosses(source);
+        assertEquals(2, losses.total());
+        assertEquals(4, losses.sample().getFirst().line());
+        assertEquals(5, losses.sample().getLast().line());
+        assertTrue(losses.sample().stream()
+            .allMatch(loss -> loss.reason().contains("unsupported state directive")));
+        assertTrue(Sirentide.renderWithDiagnostics(control).diagnostics().detail().isEmpty());
+    }
+
+    @Test
     void firstColonDelimitsSoAColonInsideTheLabelSurvives() {
         // only the FIRST colon peels; 'note: detail' stays one label, no crash
         String svg = Sirentide.render("state\nA --> B : note: detail\nB --> [*]\n");
