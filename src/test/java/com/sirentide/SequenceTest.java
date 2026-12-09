@@ -93,6 +93,71 @@ class SequenceTest {
     }
 
     @Test
+    void participantAliasAndCapitalNotePreserveRoutingAndDrawBothLabels() {
+        String messages = "A ->> B: request\nNote over A,B: retry ->> after a delay\n";
+        String dsl = "sequence\nparticipant A as \"Alice Jones\"\nparticipant B\n" + messages;
+        Sequence seq = parse(dsl);
+        assertEquals(List.of("A", "B"), seq.actors());
+        assertEquals("Alice Jones", seq.labelFor("A"));
+        assertEquals("B", seq.labelFor("B"));
+        assertEquals("A", seq.messages().getFirst().from());
+        assertEquals("B", seq.messages().getFirst().to());
+        assertEquals("retry ->> after a delay", seq.notes().getFirst().text());
+
+        var result = Sirentide.renderWithDiagnostics(dsl);
+        assertTrue(result.diagnostics().detail().isEmpty(), result.diagnostics().toString());
+        assertTrue(result.svg().contains("Alice Jones to B"));
+        String control = Sirentide.render("sequence\n" + messages);
+        assertFalse(result.svg().replaceFirst("(?s)<desc>.*?</desc>", "")
+            .equals(control.replaceFirst("(?s)<desc>.*?</desc>", "")),
+            "the alias also changes drawn geometry, not just the accessible description");
+    }
+
+    @Test
+    void aliasArrowsAreLiteralAndAParticipantNamedActorCanSend() {
+        Sequence seq = parse("sequence\nparticipant A as \"Left -> right\"\nparticipant -> A: hi\n");
+        assertEquals(List.of("A", "participant"), seq.actors());
+        assertEquals("Left -> right", seq.labelFor("A"));
+        assertEquals("participant", seq.messages().getFirst().from());
+    }
+
+    @Test
+    void unsupportedNestedFrameDoesNotCloseTheEnclosingAlt() {
+        String source = "\n%% title: Nested frame\nsequence\nalt outer\nA ->> B: first\n"
+            + "opt optional\nB -->> A: inside\nend\nA ->> B: after\nend\n";
+        Sequence seq = parse(source);
+        assertEquals(3, seq.messages().size());
+        assertEquals(1, seq.blocks().size());
+        assertEquals("alt", seq.blocks().getFirst().kind());
+        assertEquals(0, seq.blocks().getFirst().fromMsg());
+        assertEquals(2, seq.blocks().getFirst().toMsg(),
+            "the opt end must not close the alt before the last message");
+        var diagnostics = Sirentide.renderWithDiagnostics(source).diagnostics();
+        assertEquals(6, diagnostics.line(), "the caveat names the physical opt line");
+        assertTrue(diagnostics.detail().contains("unsupported sequence frame opt"));
+    }
+
+    @Test
+    void participantAliasUsesTheExistingMarkupPolicy() {
+        var result = Sirentide.renderWithDiagnostics("sequence\nparticipant A as <br/>\nA ->> B: hi\n");
+        assertEquals(com.sirentide.api.Outcome.PARSE_ERROR, result.diagnostics().outcome());
+        assertTrue(result.diagnostics().detail().contains("sequence.actor[0]"));
+    }
+
+    @Test
+    void reportsMalformedSequenceStatementsWithABoundedSample() {
+        String source = "sequence\nA ->> B: visible\nparticipant C as\nNote over Missing: hidden\n"
+            + "else outside a frame\nend\nA ->>++ B: other\ndestroy Missing\nunknown line\n";
+        var losses = DslParser.graphStatementLosses(source);
+        assertEquals(7, losses.total());
+        assertEquals(List.of(3, 4, 5, 6, 7),
+            losses.sample().stream().map(DslParser.DroppedStatement::line).toList());
+        var result = Sirentide.renderWithDiagnostics(source);
+        assertTrue(result.svg().contains("visible"));
+        assertTrue(result.diagnostics().detail().contains("2 more not listed"));
+    }
+
+    @Test
     void selfMessageParses() {
         Sequence s = parse("sequence\nAlice ->> Alice : Validate locally\n");
         assertEquals(List.of("Alice"), s.actors(), "a self-message registers the actor once");
@@ -412,9 +477,8 @@ class SequenceTest {
     void activationSigilAfterArrowIsConsumedNeverAWrongActor() {
         // REGRESSION (playground silent-mint finding, plan 66572bcd slice 1): mermaid activation
         // syntax `A ->>+ B` swallowed the `+` into the actor name and minted a WRONG actor
-        // literally named "+ B". Activation bars stay unsupported (a dropped decoration, like an
-        // `opt` frame) — but the sigil is activation SYNTAX, so the actors and the message must
-        // parse clean. Actor names beginning with `+`/`-` are reserved as a consequence.
+        // literally named "+ B". Here the sigils agree with the implicit bars, so they preserve the
+        // actors, the messages and the emitted SVG.
         Sequence s = parse("sequence\nFixpoint ->>+ Metastore : recall query\n"
             + "Metastore -->>- Fixpoint : hits\n");
         assertEquals(List.of("Fixpoint", "Metastore"), s.actors(),
@@ -427,6 +491,22 @@ class SequenceTest {
         assertEquals(List.of("A", "B"), tight.actors(), "tight sigil form");
         assertEquals("B", tight.messages().get(0).to());
         assertEquals("A", tight.messages().get(1).to());
+        String explicit = "sequence\nA ->>+B : q\nB -->>-A : r\n";
+        String implicit = "sequence\nA ->> B : q\nB -->> A : r\n";
+        assertEquals(0, DslParser.graphStatementLosses(explicit).total());
+        assertEquals(Sirentide.render(implicit), Sirentide.render(explicit));
+    }
+
+    @Test
+    void disagreeingActivationOperationsReportOnlyTheAffectedMessages() {
+        String source = "sequence\nA ->>-B : call cannot close\n"
+            + "B -->>-A : closes B\nB -->>-A : no open call\nB -->>+A : reply cannot open\n";
+        var loss = DslParser.graphStatementLosses(source);
+        assertEquals(3, loss.total());
+        assertTrue(loss.sample().stream().allMatch(issue ->
+            issue.reason().equals("explicit sequence activation disagrees with implicit bars")));
+        assertEquals(List.of(2, 4, 5), loss.sample().stream()
+            .map(DslParser.DroppedStatement::line).toList());
     }
 
     @Test

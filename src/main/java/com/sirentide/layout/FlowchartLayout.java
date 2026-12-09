@@ -41,7 +41,7 @@ public final class FlowchartLayout {
     private static final double NODE_GAP = 28;     // horizontal gap between nodes in a layer
     private static final double PAD_X = 14;         // horizontal padding inside a node box
     private static final double MIN_BOX_W = 44;
-    private static final double MAX_LABEL_W = 180;  // labels ellipsize past this
+    private static final double MAX_LABEL_W = 180;  // target width for each wrapped node-label row
     private static final double MIN_W = 120;        // minimal blank-canvas width (0 nodes)
     private static final double MIN_H = 60;
 
@@ -240,7 +240,8 @@ public final class FlowchartLayout {
     /// even an ellipsis won't fit a hair-thin canvas — the caller then skips the glyph (edge still
     /// draws). Shared by TD + LR, forward + back edges.
     private static String boundLabelToCanvas(String label, double canvasW) {
-        return FONT.ellipsize(label, canvasW - 2 * CLAMP_MARGIN, EDGE_LABEL_SIZE);
+        return FONT.ellipsize(label, canvasW - 2 * CLAMP_MARGIN, EDGE_LABEL_SIZE,
+            EmittedText.ShortenedLabel.EDGE);
     }
 
     /// One edge label as {@link #placeEdgeLabel} left it (plan 8657189c): what {@link #drawEdgeLabel}
@@ -1202,7 +1203,8 @@ public final class FlowchartLayout {
             Integer v = index.get(e.to());
             if (u != null && v != null) {
                 String lbl = e.label() == null ? null
-                    : FONT.ellipsize(e.label(), MAX_EDGE_LABEL_W, EDGE_LABEL_SIZE);
+                    : FONT.ellipsize(e.label(), MAX_EDGE_LABEL_W, EDGE_LABEL_SIZE,
+                        EmittedText.ShortenedLabel.EDGE);
                 // Resolve the linkStyle override (null → the built-in colour / style-derived width),
                 // so every downstream emit reads one value and a no-linkStyle edge stays byte-identical.
                 String estroke = e.stroke() != null ? e.stroke() : EDGE_STROKE;
@@ -1250,13 +1252,8 @@ public final class FlowchartLayout {
         }
         int layerCount = maxLayer + 1;
 
-        // Node box sizes (wrapped label → width + line count). Group node indices by layer, in
-        // first-seen order.
-        String[] labels = new String[n];
-        // Per-node wrapped lines for a PLAIN-TEXT label (null for a math node). A label that fits one
-        // line yields a single-element array whose sole line == the old ellipsized text, so the box
-        // stays NODE_H and the emit path is byte-identical; a longer label wraps to <=WRAP_MAX_LINES
-        // lines instead of ellipsizing to one (plan sirentide-label-legibility).
+        // Node widths follow the widest display row. Plain nodes store all rows here.
+        // For a math label these are only the plain-text description rows, if any.
         String[][] wrapped = new String[n][];
         double[] boxW = new double[n];
         // Composite measures for nodes whose label carries `$…$` math AND a renderer was provided;
@@ -1267,31 +1264,26 @@ public final class FlowchartLayout {
             byLayer.add(new ArrayList<>());
         }
         for (int i = 0; i < n; i++) {
-            String raw = nodes.get(i).label();
-            double lw;
+            FlowNode node = nodes.get(i);
+            String raw = node.label();
+            List<String> lines = new ArrayList<>();
+            double lw = 0;
             if (math != null && MathLabel.hasMath(raw)) {
-                // Math labels SKIP ellipsization — a formula must not be cut mid-run (parse-side
-                // label length caps still bound the input). Size the box on the composite width.
-                MathLabel.Measured m = MathLabel.measure(raw, LABEL_SIZE, FONT, math);
-                measures[i] = m;
-                labels[i] = raw;
-                lw = m.width();
+                // Keep formula runs intact, and measure the whole composed first row.
+                measures[i] = MathLabel.measure(raw, LABEL_SIZE, FONT, math);
+                lw = measures[i].width();
+            } else if ("diamond".equals(node.shape())) {
+                // The decision box already grows to fit any unbreakable word.
+                lines.addAll(FONT.measureWrapped(raw, MAX_LABEL_W, LABEL_SIZE).lines());
             } else {
-                // Word-wrap to MAX_LABEL_W instead of ellipsizing to one line. measureWrapped
-                // returns ONE line (== the whole text) when the label already fits or has no space,
-                // so a short label keeps its exact old width + a single-line box (byte-identical).
-                // A decision must retain its full condition. Keep the shared wrapping oracle,
-                // but grow the diamond around every line (including an unbreakable word) rather
-                // than applying the ordinary nodes' three-line/ellipsis display limit.
-                String[] lines = "diamond".equals(nodes.get(i).shape())
-                    ? FONT.measureWrapped(raw, MAX_LABEL_W, LABEL_SIZE).lines().toArray(String[]::new)
-                    : wrapLabel(raw);
-                wrapped[i] = lines;
-                labels[i] = lines.length == 1 ? lines[0] : raw;
-                lw = 0;
-                for (String ln : lines) {
-                    lw = Math.max(lw, FONT.runWidth(ln, LABEL_SIZE));
-                }
+                lines.addAll(wrapLabel(raw));
+            }
+            if (node.description() != null) {
+                lines.addAll(wrapLabel(node.description()));
+            }
+            wrapped[i] = lines.toArray(String[]::new);
+            for (String line : lines) {
+                lw = Math.max(lw, FONT.runWidth(line, LABEL_SIZE));
             }
             // Initial per-shape width. Diamonds start at their legacy width, then the actual-ink
             // containment pass below grows them when their sloping sides require more room.
@@ -1323,8 +1315,9 @@ public final class FlowchartLayout {
         double[] boxH = new double[n];
         for (int i = 0; i < n; i++) {
             if (measures[i] != null) {
-                boxH[i] = MathLabel.boxHeight(measures[i], NODE_H, LABEL_SIZE, FONT);
-            } else if (wrapped[i] != null && wrapped[i].length > 1) {
+                boxH[i] = MathLabel.boxHeight(measures[i], NODE_H, LABEL_SIZE, FONT)
+                    + wrapped[i].length * lineH;
+            } else if (wrapped[i].length > 1) {
                 // Stacked text height + the same vertical breathing room a 1-line box has
                 // (NODE_H - lineH, split top/bottom), floored at NODE_H so a 2-line box never shrinks.
                 boxH[i] = Math.max(NODE_H, wrapped[i].length * lineH + (NODE_H - lineH));
@@ -1380,7 +1373,7 @@ public final class FlowchartLayout {
         // emission pass (glyph paths can't be transposed after the fact), so it forks here. The TD
         // path stays byte-identical (all existing goldens unchanged).
         if ("LR".equals(fc.direction())) {
-            return layoutLr(fc, nodes, n, layerCount, rt, boxW, boxH, labels, wrapped, nodeFill,
+            return layoutLr(fc, nodes, n, layerCount, rt, boxW, boxH, wrapped, nodeFill,
                 nodeStroke, nodeStrokeW, nodeText, edges, isBack, styler, measures, math, anchored);
         }
 
@@ -1684,8 +1677,7 @@ public final class FlowchartLayout {
                 styler.emitNode(ng, i, vx[i], vy[i], boxW[i], boxH[i], nodes.get(i).shape(),
                     nodeFill[i], nodeStroke[i], nodeStrokeW[i]);
                 emitNodeLabel(ng, vx[i] + boxW[i] / 2,
-                    labelBaseline(measures[i], vy[i], boxH[i], wrapped[i] == null ? 1 : wrapped[i].length),
-                    measures[i], wrapped[i], nodeFill[i], nodeText[i]);
+                    vy[i], boxH[i], measures[i], wrapped[i], nodeFill[i], nodeText[i]);
                 shapes.add(new Group(
                     assigner.assign(SirentideRole.NODE, nodeBaseId(nodes.get(i)), nodeSeq[i]), ng));
             }
@@ -1696,8 +1688,7 @@ public final class FlowchartLayout {
             }
             for (int i = 0; i < n; i++) {
                 emitNodeLabel(shapes, vx[i] + boxW[i] / 2,
-                    labelBaseline(measures[i], vy[i], boxH[i], wrapped[i] == null ? 1 : wrapped[i].length),
-                    measures[i], wrapped[i], nodeFill[i], nodeText[i]);
+                    vy[i], boxH[i], measures[i], wrapped[i], nodeFill[i], nodeText[i]);
             }
         }
 
@@ -1727,7 +1718,7 @@ public final class FlowchartLayout {
         if (ink == null) {
             return 1; // A blank decision has no drawable label to fit.
         }
-        int count = lines == null ? 1 : lines.length;
+        int count = measure != null ? 1 : lines.length;
         double baseline = labelBaseline(measure, -height / 2, height, count);
         double rx = Math.max(Math.abs(ink.minX()), Math.abs(ink.maxX()));
         double ry = Math.max(Math.abs(ink.minY() + baseline), Math.abs(ink.maxY() + baseline));
@@ -1790,79 +1781,50 @@ public final class FlowchartLayout {
         }
     }
 
-    /// Max wrapped lines for an ordinary node label before the last line ellipsizes — bounds the box height so a
-    /// pathologically long label can't grow an enormous box (plan sirentide-label-legibility).
-    private static final int WRAP_MAX_LINES = 3;
-
-    /// Word-wrap a plain-text node label to at most {@link #WRAP_MAX_LINES} lines at {@link #MAX_LABEL_W}.
-    /// A label that fits one line (or has no spaces) returns a single-element array whose sole element is
-    /// the text unchanged — so a short label is byte-identical to the pre-wrap engine. When wrapping
-    /// would exceed the line cap, the final line is ellipsized to {@link #MAX_LABEL_W} so overflow still
-    /// clips legibly (the old behaviour, now only for the genuinely-too-long tail).
-    private static String[] wrapLabel(String raw) {
-        java.util.List<String> lines = FONT.measureWrapped(raw, MAX_LABEL_W, LABEL_SIZE).lines();
-        if (lines.size() <= WRAP_MAX_LINES) {
-            // Ellipsize EACH line to MAX_LABEL_W. `ellipsize` returns the line UNCHANGED when it
-            // already fits (FontMetrics:113 — runWidth <= maxWidth ⇒ no-op), so a normal label stays
-            // byte-identical; but a single line that measureWrapped could NOT break — a spaceless
-            // label (a URL) or a word wider than MAX_LABEL_W has no break point — would otherwise
-            // overflow the box unclipped (Confluence review sirentide/159). Clipping every line closes
-            // that: word-wrap handles the breakable case, per-line ellipsize backstops the unbreakable.
-            String[] out = new String[lines.size()];
-            for (int i = 0; i < out.length; i++) {
-                out[i] = FONT.ellipsize(lines.get(i), MAX_LABEL_W, LABEL_SIZE);
+    /// Retain whole words when they fit, then split only the over-wide words at code-point
+    /// boundaries. The parser's per-label limit bounds the number of rows.
+    private static List<String> wrapLabel(String raw) {
+        List<String> wrapped = new ArrayList<>();
+        for (String line : FONT.measureWrapped(raw, MAX_LABEL_W, LABEL_SIZE).lines()) {
+            double width = 0;
+            int start = 0;
+            for (int at = 0; at < line.length();) {
+                int cp = line.codePointAt(at);
+                double next = FONT.advance(cp, LABEL_SIZE);
+                if (at > start && width + next > MAX_LABEL_W) {
+                    wrapped.add(line.substring(start, at));
+                    start = at;
+                    width = 0;
+                }
+                width += next;
+                at += Character.charCount(cp);
             }
-            return out;
+            wrapped.add(line.substring(start));
         }
-        String[] capped = new String[WRAP_MAX_LINES];
-        for (int i = 0; i < WRAP_MAX_LINES - 1; i++) {
-            // Same per-line ellipsize backstop for the kept lines (a giant unbreakable word could
-            // land on any of them, not just the tail).
-            capped[i] = FONT.ellipsize(lines.get(i), MAX_LABEL_W, LABEL_SIZE);
-        }
-        // Join the overflow tail and ellipsize it so the last line carries as much as fits.
-        StringBuilder tail = new StringBuilder(lines.get(WRAP_MAX_LINES - 1));
-        for (int i = WRAP_MAX_LINES; i < lines.size(); i++) {
-            tail.append(' ').append(lines.get(i));
-        }
-        capped[WRAP_MAX_LINES - 1] = FONT.ellipsize(tail.toString(), MAX_LABEL_W, LABEL_SIZE);
-        return capped;
+        return wrapped;
     }
 
-    /// Emit one node's centered label (glyph paths — never `<text>`) into `tgt`. A node label sits ON
-    /// its box, so it fills with the CONTRAST of the box colour (dark on a light box, white on a dark
-    /// one). Extracted from the label pass so the anchored (per-node group) and unanchored (flat two-
-    /// pass) paths share EXACTLY the same label bytes. `lines` carries the wrapped plain-text lines
-    /// (single-element for a fits-one-line label ⇒ byte-identical single GlyphRun); it is null for a
-    /// math node, which routes through the {@link MathLabel} seam instead.
-    private static void emitNodeLabel(List<Shape> tgt, double cx, double baseline,
+    /// Emit the centered glyphs for this node. The optional math run occupies the first row.
+    /// A state description follows in plain text inside the same box and anchor group.
+    private static void emitNodeLabel(List<Shape> tgt, double cx, double boxTop, double boxHeight,
                                       MathLabel.Measured measure, String[] lines, String nodeFill,
                                       String textColor) {
-        // The label colour: an author classDef `color:` override (plan sirentide-node-edge-styling)
-        // wins, else the auto-contrast of the box fill (dark-on-light / white-on-dark) as before. A
-        // null override keeps the EXACT legacy `Colors.contrastFill(nodeFill)` → byte-identical.
-        String labelFill = textColor != null ? textColor : Colors.contrastFill(nodeFill);
-        if (measure != null) {
-            MathLabel.emit(measure, cx - measure.width() / 2, baseline,
-                labelFill, LABEL_SIZE, FONT, tgt);
-        } else if (lines.length == 1) {
-            // Single line: the EXACT legacy path — one GlyphRun at the shared baseline (byte-identical).
-            double w = FONT.runWidth(lines[0], LABEL_SIZE);
-            String d = FONT.textPathD(lines[0], cx - w / 2, baseline, LABEL_SIZE);
-            if (!d.isBlank()) {
-                tgt.add(new GlyphRun(d, labelFill));
-            }
+        String fill = textColor != null ? textColor : Colors.contrastFill(nodeFill);
+        double lineH = FONT.lineHeight(LABEL_SIZE);
+        double baseline;
+        if (measure == null) {
+            baseline = labelBaseline(null, boxTop, boxHeight, lines.length);
         } else {
-            // Multi-line: `baseline` is the FIRST line's baseline (top-anchored by labelBaseline for a
-            // grown box); each subsequent line drops one lineHeight. Each line centered on cx.
-            double lineH = FONT.lineHeight(LABEL_SIZE);
-            String fill = labelFill;
-            for (int k = 0; k < lines.length; k++) {
-                double w = FONT.runWidth(lines[k], LABEL_SIZE);
-                String d = FONT.textPathD(lines[k], cx - w / 2, baseline + k * lineH, LABEL_SIZE);
-                if (!d.isBlank()) {
-                    tgt.add(new GlyphRun(d, fill));
-                }
+            double mathBoxHeight = boxHeight - lines.length * lineH;
+            MathLabel.emit(measure, cx - measure.width() / 2,
+                labelBaseline(measure, boxTop, mathBoxHeight, 1), fill, LABEL_SIZE, FONT, tgt);
+            baseline = boxTop + mathBoxHeight - NODE_H / 2 + LABEL_SIZE * 0.35 + lineH;
+        }
+        for (int k = 0; k < lines.length; k++) {
+            double w = FONT.runWidth(lines[k], LABEL_SIZE);
+            String d = FONT.textPathD(lines[k], cx - w / 2, baseline + k * lineH, LABEL_SIZE);
+            if (!d.isBlank()) {
+                tgt.add(new GlyphRun(d, fill));
             }
         }
     }
@@ -1930,7 +1892,7 @@ public final class FlowchartLayout {
     /// forward edges route through the SAME virtual waypoints (computed direction-independently); only
     /// the coordinates differ.
     private static LaidOut layoutLr(Flowchart fc, List<FlowNode> nodes, int n, int layerCount,
-                                    Routing rt, double[] boxW, double[] boxH, String[] labels,
+                                    Routing rt, double[] boxW, double[] boxH,
                                     String[][] wrapped, String[] nodeFill, String[] nodeStroke,
                                     double[] nodeStrokeW, String[] nodeText, List<Edge> edges,
                                     boolean[] isBack, NodeStyler styler, MathLabel.Measured[] measures,
@@ -2215,8 +2177,7 @@ public final class FlowchartLayout {
                 styler.emitNode(ng, i, vx[i], vy[i], boxW[i], boxH[i], nodes.get(i).shape(),
                     nodeFill[i], nodeStroke[i], nodeStrokeW[i]);
                 emitNodeLabel(ng, vx[i] + boxW[i] / 2,
-                    labelBaseline(measures[i], vy[i], boxH[i], wrapped[i] == null ? 1 : wrapped[i].length),
-                    measures[i], wrapped[i], nodeFill[i], nodeText[i]);
+                    vy[i], boxH[i], measures[i], wrapped[i], nodeFill[i], nodeText[i]);
                 shapes.add(new Group(
                     assigner.assign(SirentideRole.NODE, nodeBaseId(nodes.get(i)), nodeSeq[i]), ng));
             }
@@ -2227,8 +2188,7 @@ public final class FlowchartLayout {
             }
             for (int i = 0; i < n; i++) {
                 emitNodeLabel(shapes, vx[i] + boxW[i] / 2,
-                    labelBaseline(measures[i], vy[i], boxH[i], wrapped[i] == null ? 1 : wrapped[i].length),
-                    measures[i], wrapped[i], nodeFill[i], nodeText[i]);
+                    vy[i], boxH[i], measures[i], wrapped[i], nodeFill[i], nodeText[i]);
             }
         }
 
@@ -2712,7 +2672,8 @@ public final class FlowchartLayout {
             double right = b[2];
             double bottom = b[3];
             String title = FONT.ellipsize(c.title(),
-                Math.min(CLUSTER_MAX_TITLE_W, right - left - 2 * CLUSTER_TITLE_PAD), CLUSTER_TITLE_SIZE);
+                Math.min(CLUSTER_MAX_TITLE_W, right - left - 2 * CLUSTER_TITLE_PAD), CLUSTER_TITLE_SIZE,
+                EmittedText.ShortenedLabel.CLUSTER);
             out.add(new ClusterFrame(c.id(), title, left, top, right, bottom));
         }
         return out;

@@ -2,6 +2,8 @@ package com.sirentide.font;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.EnumSet;
+import java.util.List;
 
 /// The glyph-emission tap (Marlow sirentide/712 HIGH 1; nesting-safe per 720/729; plain-render
 /// scoping + no-retention per 733). Coverage diagnostics must be derived from the text that
@@ -29,11 +31,37 @@ import java.util.Deque;
 /// the thread that lays out.
 public final class EmittedText {
 
-    private static final ThreadLocal<Deque<StringBuilder>> SINKS = new ThreadLocal<>();
+    private static final ThreadLocal<Deque<Capture>> SINKS = new ThreadLocal<>();
+
+    /// Labels that a layout shortened before producing the glyph run. Keep kinds only, so repeated
+    /// labels and multiple placement attempts cannot make diagnostic storage grow with the input.
+    public enum ShortenedLabel {
+        EDGE("edge or transition label"),
+        CLUSTER("subgraph title"),
+        PARTICIPANT("sequence participant label"),
+        MESSAGE("sequence message label"),
+        NOTE("sequence note"),
+        FRAME("sequence frame label");
+
+        private final String description;
+
+        ShortenedLabel(String description) {
+            this.description = description;
+        }
+
+        public String description() {
+            return description;
+        }
+    }
+
+    private static final class Capture {
+        final StringBuilder text = new StringBuilder();
+        final EnumSet<ShortenedLabel> shortened = EnumSet.noneOf(ShortenedLabel.class);
+    }
 
     /// Marker frame for a plain render running beneath an armed diagnostic frame: emissions
     /// while it is on top belong to NO corpus. Identity-compared; never appended to.
-    private static final StringBuilder SUSPENDED = new StringBuilder(0);
+    private static final Capture SUSPENDED = new Capture();
 
     private EmittedText() {}
 
@@ -42,39 +70,52 @@ public final class EmittedText {
     /// plain render is suspended beneath an armed frame. Appends to the INNERMOST armed frame
     /// only — the render actually executing is the one emitting these glyphs.
     static void record(String text) {
-        Deque<StringBuilder> sinks = SINKS.get();
-        if (sinks == null) {
-            return;
-        }
-        StringBuilder sink = sinks.peek();
-        if (sink != null && sink != SUSPENDED && text != null && !text.isEmpty()) {
-            sink.append(text).append('\n');
+        Capture capture = activeCapture();
+        if (capture != null && text != null && !text.isEmpty()) {
+            capture.text.append(text).append('\n');
         }
     }
 
     /// Arm a fresh sink frame for this thread (nested arms stack). Pair with {@link #disarm()}
     /// in a finally.
     public static void arm() {
-        Deque<StringBuilder> sinks = SINKS.get();
+        Deque<Capture> sinks = SINKS.get();
         if (sinks == null) {
             sinks = new ArrayDeque<>();
             SINKS.set(sinks);
         }
-        sinks.push(new StringBuilder());
+        sinks.push(new Capture());
     }
 
     /// The corpus collected by the INNERMOST armed frame ("" when nothing is armed or emitted).
     public static String collected() {
-        Deque<StringBuilder> sinks = SINKS.get();
-        StringBuilder sink = sinks == null ? null : sinks.peek();
-        return sink == null || sink == SUSPENDED ? "" : sink.toString();
+        Capture capture = activeCapture();
+        return capture == null ? "" : capture.text.toString();
+    }
+
+    public static void recordShortening(ShortenedLabel label) {
+        Capture capture = activeCapture();
+        if (capture != null) {
+            capture.shortened.add(label);
+        }
+    }
+
+    public static List<ShortenedLabel> shortenedLabels() {
+        Capture capture = activeCapture();
+        return capture == null ? List.of() : List.copyOf(capture.shortened);
+    }
+
+    private static Capture activeCapture() {
+        Deque<Capture> sinks = SINKS.get();
+        Capture capture = sinks == null ? null : sinks.peek();
+        return capture == SUSPENDED ? null : capture;
     }
 
     /// Pop this thread's innermost frame, restoring any outer capture. Safe when nothing is
     /// armed. The ThreadLocal itself is removed when the last frame pops, so no empty deque
     /// outlives the outermost render on pooled threads.
     public static void disarm() {
-        Deque<StringBuilder> sinks = SINKS.get();
+        Deque<Capture> sinks = SINKS.get();
         if (sinks == null) {
             return;
         }
@@ -90,7 +131,7 @@ public final class EmittedText {
     /// nothing. Returns whether a frame was pushed — pass it to
     /// {@link #exitPlainRender(boolean)} in the caller's finally.
     public static boolean enterPlainRender() {
-        Deque<StringBuilder> sinks = SINKS.get();
+        Deque<Capture> sinks = SINKS.get();
         if (sinks == null || sinks.isEmpty()) {
             return false;
         }

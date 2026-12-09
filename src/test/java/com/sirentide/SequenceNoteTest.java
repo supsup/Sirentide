@@ -117,6 +117,41 @@ class SequenceNoteTest {
     }
 
     @Test
+    void createAliasKeepsOneActorIdForMessagesAndLifecycle() {
+        String source = "sequence\nA ->> B : hi\ncreate participant C as \"Carol ->> on call: East\"\n"
+            + "A ->> C : spawn\ndestroy participant C\n";
+        Sequence s = parse(source);
+        assertEquals(List.of("A", "B", "C"), s.actors());
+        assertEquals("Carol ->> on call: East", s.labelFor("C"));
+        assertEquals(List.of(new SeqLifecycle("C", true, 1), new SeqLifecycle("C", false, 2)),
+            s.lifecycles());
+        assertEquals("C", s.messages().get(1).to());
+        assertEquals(0, DslParser.graphStatementLosses(source).total());
+    }
+
+    @Test
+    void createActorKindPreservesIdentityAndAlias() {
+        String source = "sequence\nA ->> B: hi\ncreate actor D as \"Donald ->> on call: East\"\n"
+            + "A ->> D: spawn\ncreate actor E\nD ->> E: spawn\ndestroy D\n";
+        Sequence s = parse(source);
+        assertEquals(List.of("A", "B", "D", "E"), s.actors());
+        assertEquals("Donald ->> on call: East", s.labelFor("D"));
+        assertEquals("E", s.labelFor("E"));
+        assertEquals(List.of(new SeqLifecycle("D", true, 1), new SeqLifecycle("E", true, 2),
+            new SeqLifecycle("D", false, 3)), s.lifecycles());
+        assertEquals("D", s.messages().get(1).to());
+        assertEquals("E", s.messages().get(2).to());
+        assertEquals(0, DslParser.graphStatementLosses(source).total());
+    }
+
+    @Test
+    void aMalformedCreateAliasDoesNotRegisterAParticipant() {
+        String source = "sequence\nA ->> B : hi\ncreate participant C as\ncreate actor D as\n";
+        assertEquals(List.of("A", "B"), parse(source).actors());
+        assertEquals(2, DslParser.graphStatementLosses(source).total());
+    }
+
+    @Test
     void destroyRecordsALifecycleForAKnownActor() {
         Sequence s = parse("sequence\nA ->> B : hi\ndestroy B\n");
         assertEquals(1, s.lifecycles().size());

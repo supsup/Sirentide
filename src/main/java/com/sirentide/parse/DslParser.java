@@ -62,6 +62,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /// The Sirentide DSL parser (its own language, not a mermaid subset — docs/DESIGN.md §8). M0
 /// recognizes the empty diagram and `pie`. Malformed input degrades to the empty diagram or
@@ -224,10 +226,10 @@ public final class DslParser {
             case "timeline" -> new Timeline(parseData(lines, true), textColor);
             case "gantt" -> parseGantt(lines, textColor);
             case "flowchart" -> parseFlowchart(lines, header, textColor, parseConfig(src).direction());
-            case "sequence" -> parseSequence(lines, header, textColor);
+            case "sequence" -> parseSequence(lines, header, textColor, null);
             // A mermaid-style state diagram — reuses the flowchart graph engine (§5); `statediagram`
             // is an accepted alias of `state`.
-            case "state", "statediagram" -> parseStateDiagram(lines, header, textColor);
+            case "state", "statediagram" -> parseStateDiagram(lines, header, textColor, null);
             // A 2×2 positioning matrix — axis-end labels, per-quadrant labels, and `[x,y]` points.
             case "quadrant" -> parseQuadrant(lines, textColor);
             // A categorical comparison / verdict matrix — `cols:` headers + `"row" : v1, v2, …`
@@ -1154,7 +1156,7 @@ public final class DslParser {
         // author-supplied props override (see parseClassDef), so a fill-only override KEEPS the canonical
         // severity border (review sirentide/482 F2).
         classStyles.putAll(STATUS_CLASSES);
-        Map<String, String> nodeClass = new java.util.HashMap<>();
+        Map<String, ClassAssignment> nodeClass = new LinkedHashMap<>();
         // Per-edge styling (plan sirentide-node-edge-styling): a `linkStyle <index[,index…]> …` maps a
         // drawn-edge index to a stroke override; `linkStyle default …` applies to every edge without an
         // index-specific override. Both are resolved AFTER the whole body is parsed (indices reference
@@ -1162,6 +1164,7 @@ public final class DslParser {
         Map<Integer, StrokeStyle> linkStyleByIndex = new java.util.HashMap<>();
         StrokeStyle[] linkStyleDefault = new StrokeStyle[1];   // holder so the parse helper can set it
         List<FlowEdge> edges = new ArrayList<>();
+        List<Integer> edgeSources = sink == null ? null : new ArrayList<>();
         // subgraph/end CLUSTER tracking (mirrors the sequence alt/loop/par block stack): a stack of
         // OPEN clusters (innermost on top) whose member lists grow as nodes are FIRST SEEN inside
         // them, plus the closed clusters ready for the IR. A node newly registered while clusters are
@@ -1169,6 +1172,7 @@ public final class DslParser {
         Deque<OpenCluster> clusterStack = new ArrayDeque<>();
         List<FlowCluster> clusters = new ArrayList<>();
         int clusterCounter = 0;
+        int excessClusterDepth = 0;
         for (int i = 1; i < lines.length; i++) {
             String line = lines[i].strip();
             if (line.isEmpty()) {
@@ -1203,30 +1207,42 @@ public final class DslParser {
                 String[] kwRest = splitKeyword(line);
                 if (kwRest[0].equals(KW_SUBGRAPH)) {
                     if (clusterStack.size() < MAX_BLOCK_DEPTH) {
-                        clusterStack.push(parseSubgraphOpen(kwRest[1], clusterStack.size(), ++clusterCounter));
+                        clusterStack.push(parseSubgraphOpen(kwRest[1], clusterStack.size(),
+                            ++clusterCounter, sink, i, line));
+                    } else {
+                        excessClusterDepth++;
+                        if (sink != null) {
+                            sink.drop(i, line, "a subgraph beyond the nesting limit", false);
+                        }
                     }
-                    // Past the nesting cap the open is swallowed; its `end` closes an inert/other
-                    // cluster or hits an empty stack (never allocate unboundedly, never throw).
                     continue;
                 }
                 if (kwRest[0].equals(KW_END)) {
-                    if (!clusterStack.isEmpty()) {
-                        clusters.add(clusterStack.pop().freeze());
+                    if (excessClusterDepth > 0) {
+                        excessClusterDepth--;
+                    } else if (clusterStack.isEmpty()) {
+                        if (sink != null) {
+                            sink.altered(i, line, "an unmatched subgraph end");
+                        }
+                    } else {
+                        finishCluster(clusterStack.pop(), clusters, sink, lines);
                     }
-                    // A stray `end` (nothing open) is inert (malformed→inert, DESIGN §6).
+                    if (sink != null && !kwRest[1].isEmpty()) {
+                        sink.altered(i, line, "text after a subgraph end was ignored");
+                    }
                     continue;
                 }
                 if (kwRest[0].equals(KW_CLASSDEF)) {
-                    parseClassDef(kwRest[1], classStyles);   // `classDef <name> fill:#hex,stroke:…,…`
+                    parseClassDef(kwRest[1], classStyles, sink, i, line);   // `classDef <name> fill:#hex,stroke:…,…`
                     continue;
                 }
                 if (kwRest[0].equals(KW_CLASS)) {
-                    parseClassAssign(kwRest[1], nodeClass);   // `class <id>[,<id>…] <name>`
+                    parseClassAssign(kwRest[1], nodeClass, sink, i, line);   // `class <id>[,<id>…] <name>`
                     continue;
                 }
                 if (kwRest[0].equals(KW_LINKSTYLE)) {
                     // `linkStyle <index[,index…]|default> stroke:#hex,stroke-width:Npx`
-                    parseLinkStyle(kwRest[1], linkStyleByIndex, linkStyleDefault);
+                    parseLinkStyle(kwRest[1], linkStyleByIndex, linkStyleDefault, sink, i, line);
                     continue;
                 }
                 if (isReservedDirectiveLine(kwRest)) {
@@ -1237,6 +1253,9 @@ public final class DslParser {
                     // `classDef …` on a pre-classDef parser rendered a phantom node named
                     // `classDef critical fill:#fee2e2…`). A deliberate bare node named `style` (no
                     // rest, no colon) still parses as a node — only the directive SHAPE is reserved.
+                    if (sink != null) {
+                        sink.altered(i, line, "an unsupported flowchart directive was ignored");
+                    }
                     continue;
                 }
                 // The FORWARD-COMPAT SHAPE RULE, ordered AFTER the allowlist above so a KNOWN
@@ -1253,12 +1272,27 @@ public final class DslParser {
                 // No edge operator at top level → the whole line is a lone node declaration. A
                 // bracket-swallowed arrow (`A[Start --> B[End]`) lands here too and drops via the
                 // endpoint validator (nested `[` → malformed), NOT as a plausible node.
-                String[] nd = parseEndpoint(line);
-                if (nd == null && sink != null) {
-                    sink.drop(i, line, REASON_NODE, false);
+                Endpoint node = parseEndpoint(line, false);
+                if (node == null) {
+                    if (sink != null) {
+                        sink.drop(i, line, REASON_NODE, false);
+                    }
+                    continue;
                 }
-                if (nd != null && registerNode(nodeLabels, nodeShapes, nodeColors, nd)) {
-                    joinOpenClusters(clusterStack, nd[0]);
+                if (registerNode(nodeLabels, nodeShapes, nodeColors, node)) {
+                    joinOpenClusters(clusterStack, node.id());
+                }
+                if (sink != null) {
+                    if (!nodeLabels.containsKey(node.id())) {
+                        sink.drop(i, line, "a node beyond the flowchart node limit", false);
+                    } else {
+                        if (node.shortened()) {
+                            sink.altered(i, line, "a flowchart node id or label was shortened");
+                        }
+                        if (hasConflictingNodeDecoration(node, nodeLabels, nodeShapes, nodeColors)) {
+                            sink.altered(i, line, "conflicting flowchart node decorations were ignored");
+                        }
+                    }
                 }
                 continue;
             }
@@ -1277,22 +1311,24 @@ public final class DslParser {
             // Tokenize the chain: endpoints[0..k] separated by k arrows, each arrow carrying an
             // OPTIONAL leading `|label|` that annotates only its hop. The head endpoint precedes the
             // first arrow; each subsequent segment is `[|label|] endpoint`.
-            String[] head = parseEndpoint(line.substring(0, arrows.get(0).pos()));
+            Endpoint head = parseEndpoint(line.substring(0, arrows.get(0).pos()), true);
             if (head == null) {
                 if (sink != null) {
                     sink.drop(i, line, REASON_ENDPOINT, false);
                 }
                 continue;   // malformed head endpoint → drop the whole line
             }
-            List<String[]> endpoints = new ArrayList<>();
+            List<Endpoint> endpoints = new ArrayList<>();
             List<String> hopLabels = new ArrayList<>();
             endpoints.add(head);
+            boolean shortened = head.shortened();
             boolean dropped = false;
             String dropReason = null;   // which of the two chain drops fired (for the sink only)
             for (int k = 0; k < arrows.size(); k++) {
                 // The segment starts AFTER this operator (its own length, not a fixed 3 — `-.->` is 4).
                 int segStart = arrows.get(k).pos() + arrows.get(k).len();
-                int segEnd = (k + 1 < arrows.size()) ? arrows.get(k + 1).pos() : line.length();
+                boolean beforeEdge = k + 1 < arrows.size();
+                int segEnd = beforeEdge ? arrows.get(k + 1).pos() : line.length();
                 String seg = line.substring(segStart, segEnd).strip();
                 String label = null;
                 if (seg.startsWith("|")) {
@@ -1304,9 +1340,10 @@ public final class DslParser {
                     }
                     String raw = seg.substring(1, close).strip();
                     label = raw.isEmpty() ? null : cap(raw);
+                    shortened |= raw.length() > MAX_LABEL_LEN;
                     seg = seg.substring(close + 1).strip();
                 }
-                String[] ep = parseEndpoint(seg);
+                Endpoint ep = parseEndpoint(seg, beforeEdge);
                 if (ep == null) {
                     dropped = true;   // any malformed endpoint drops the whole line (never half-drawn)
                     dropReason = REASON_ENDPOINT;
@@ -1314,6 +1351,7 @@ public final class DslParser {
                 }
                 hopLabels.add(label);
                 endpoints.add(ep);
+                shortened |= ep.shortened();
             }
             if (dropped) {
                 if (sink != null) {
@@ -1324,27 +1362,48 @@ public final class DslParser {
             // Register every endpoint (only after the whole chain validated — a partial line never
             // half-registers), then wire one edge per hop with that hop's own label. A newly-seen
             // endpoint joins every open cluster (transitive membership).
-            for (String[] ep : endpoints) {
-                if (registerNode(nodeLabels, nodeShapes, nodeColors, ep)) {
-                    joinOpenClusters(clusterStack, ep[0]);
+            boolean conflicting = false;
+            for (Endpoint endpoint : endpoints) {
+                if (registerNode(nodeLabels, nodeShapes, nodeColors, endpoint)) {
+                    joinOpenClusters(clusterStack, endpoint.id());
+                }
+                if (sink != null && nodeLabels.containsKey(endpoint.id())) {
+                    conflicting |= hasConflictingNodeDecoration(endpoint, nodeLabels, nodeShapes, nodeColors);
                 }
             }
+            if (sink != null && conflicting) {
+                sink.altered(i, line, "conflicting flowchart node decorations were ignored");
+            }
+            boolean skippedHop = false;
             for (int k = 0; k < hopLabels.size(); k++) {
-                String from = endpoints.get(k)[0];
-                String to = endpoints.get(k + 1)[0];
+                String from = endpoints.get(k).id();
+                String to = endpoints.get(k + 1).id();
                 // Only draw an edge whose BOTH endpoints actually registered (a node past MAX_NODES is
                 // dropped, so its edges are too) and while under the edge cap.
                 if (edges.size() < MAX_EDGES
                     && nodeLabels.containsKey(from) && nodeLabels.containsKey(to)) {
                     EdgeOp op = arrows.get(k);   // hop k's operator carries its style + arrow
                     edges.add(new FlowEdge(from, to, hopLabels.get(k), op.style(), op.arrow()));
+                    if (edgeSources != null) {
+                        edgeSources.add(i);
+                    }
+                } else {
+                    skippedHop = true;
                 }
             }
+            if (sink != null && skippedHop) {
+                sink.altered(i, line, "one or more edges exceeded the flowchart node or edge limit");
+            }
+            if (sink != null && shortened) {
+                sink.altered(i, line, "a flowchart id, node label or edge label was shortened");
+            }
         }
-        // Any cluster still open at end-of-input closes here (innermost first) — an unclosed
-        // `subgraph` degrades gracefully to a cluster spanning to EOF, never throws (DESIGN §6).
         while (!clusterStack.isEmpty()) {
-            clusters.add(clusterStack.pop().freeze());
+            OpenCluster cluster = clusterStack.pop();
+            if (sink != null) {
+                sink.altered(cluster.sourceLine, lines[cluster.sourceLine].strip(), "subgraph has no end");
+            }
+            finishCluster(cluster, clusters, sink, lines);
         }
         // Subgraph-id edge routing (plan ea20153b part 3). In v1 a cluster id was never an edge
         // endpoint — an edge to a subgraph id (`EPR --> PROJ` where PROJ is a subgraph) minted a
@@ -1389,22 +1448,31 @@ public final class DslParser {
                 }
             }
             List<FlowEdge> routed = new ArrayList<>(edges.size());
-            for (FlowEdge e : edges) {
+            for (int index = 0; index < edges.size(); index++) {
+                FlowEdge e = edges.get(index);
                 boolean fromR = routingIds.contains(e.from());
                 boolean toR = routingIds.contains(e.to());
                 String from = fromR ? clusterRep.get(e.from()) : e.from();
                 String to = toR ? clusterRep.get(e.to()) : e.to();
-                if (from == null || to == null) {
-                    continue; // an endpoint naming an EMPTY routing cluster → no member → drop (B1)
-                }
-                if ((fromR || toR) && from.equals(to)) {
-                    continue; // a REMAP collapsed both ends onto one member → inert self-loop → drop
+                if (from == null || to == null || ((fromR || toR) && from.equals(to))) {
+                    if (sink != null) {
+                        int lineIndex = edgeSources.get(index);
+                        String reason = from == null || to == null
+                            ? "an edge to an empty subgraph was dropped"
+                            : "a subgraph edge collapsed to its own representative";
+                        sink.altered(lineIndex, lines[lineIndex].strip(), reason);
+                    }
+                    continue;
                 }
                 // A literal author-written self-loop (`A --> A`, no remap) is preserved unchanged.
                 routed.add((fromR || toR) ? e.withEndpoints(from, to) : e);
             }
             edges.clear();
             edges.addAll(routed);
+        }
+        if (sink != null) {
+            reportUnusedFlowStyles(sink, lines, nodeLabels.keySet(), classStyles, nodeClass,
+                linkStyleByIndex, linkStyleDefault[0], edges.size());
         }
         // Apply per-edge linkStyle overrides by DRAWN-edge index (authoring order of the edges that
         // actually registered). An index-specific override wins over `default`; an edge matched by
@@ -1424,7 +1492,8 @@ public final class DslParser {
             // text colour come ONLY from the assigned class (all null when unclassed → the borderless,
             // contrast-labelled box drawn before). Every value was validated when the classDef parsed.
             String explicit = nodeColors.get(e.getKey());
-            String cls = nodeClass.get(e.getKey());
+            ClassAssignment assignment = nodeClass.get(e.getKey());
+            String cls = assignment == null ? null : assignment.name();
             ClassStyle style = cls != null ? classStyles.get(cls) : null;
             String color = explicit != null ? explicit
                 : (style != null ? style.fill() : null);
@@ -1582,7 +1651,7 @@ public final class DslParser {
     /// diagnostic string.
     static final int MAX_DROPPED_TEXT = 60;
 
-    /// One body statement the flowchart parse DROPPED WHOLE — the loud-not-silent convention
+    /// One body statement with discarded author content — the loud-not-silent convention
     /// (DESIGN §6) seen from the diagnostics side. `line` is the 1-based PHYSICAL line of the
     /// author's raw source (same numbering as {@link UnsupportedConstruct#line()}); `text` is that
     /// line stripped and truncated to {@link #MAX_DROPPED_TEXT}; `reason` is one of the `REASON_*`
@@ -1599,9 +1668,14 @@ public final class DslParser {
     /// {@link #MAX_DROPS_REPORTED} of them. `firstStatementLine` is the 1-based physical line of the
     /// first non-blank body line, or -1 for an empty body.
     public record FlowchartBodyCensus(int statements, int firstStatementLine, int droppedTotal,
-                                      List<DroppedStatement> dropped) {
+                                      List<DroppedStatement> dropped, StatementLosses alterations) {
         public FlowchartBodyCensus {
             dropped = List.copyOf(dropped);
+        }
+
+        public FlowchartBodyCensus(int statements, int firstStatementLine, int droppedTotal,
+                                  List<DroppedStatement> dropped) {
+            this(statements, firstStatementLine, droppedTotal, dropped, new StatementLosses(0, List.of()));
         }
     }
 
@@ -1614,8 +1688,8 @@ public final class DslParser {
     private static final class BodySink {
         private int statements;
         private int firstStatementLine = -1;
-        private int droppedTotal;
-        private final List<DroppedStatement> dropped = new ArrayList<>();
+        private final LossCollector dropped = new LossCollector();
+        private final LossCollector altered = new LossCollector();
 
         /// A non-blank body line at 0-based body index `i` (converted to a physical line by the
         /// public entry point, which owns the preamble offset).
@@ -1627,13 +1701,44 @@ public final class DslParser {
         }
 
         void drop(int i, String text, String reason, boolean unsupported) {
-            droppedTotal++;
-            if (dropped.size() < MAX_DROPS_REPORTED) {
+            dropped.add(i, text, reason, unsupported);
+        }
+
+        void altered(int i, String text, String reason) {
+            altered.add(i, text, reason, false);
+        }
+    }
+
+    private static final class LossCollector {
+        private int total;
+        private final List<DroppedStatement> sample = new ArrayList<>();
+
+        void add(int bodyIndex, String text, String reason, boolean unsupported) {
+            total++;
+            // Some losses are recognized after the body is complete. Retain the earliest source
+            // examples even when facts about them become available out of order.
+            int insertAt = sample.size();
+            while (insertAt > 0 && sample.get(insertAt - 1).line() > bodyIndex) {
+                insertAt--;
+            }
+            if (insertAt < MAX_DROPS_REPORTED) {
                 String shown = text.length() > MAX_DROPPED_TEXT
                     ? text.substring(0, MAX_DROPPED_TEXT) + "..."
                     : text;
-                dropped.add(new DroppedStatement(i, shown, reason, unsupported));
+                sample.add(insertAt, new DroppedStatement(bodyIndex, shown, reason, unsupported));
+                if (sample.size() > MAX_DROPS_REPORTED) {
+                    sample.removeLast();
+                }
             }
+        }
+
+        StatementLosses physical(int bodyStart) {
+            List<DroppedStatement> physical = new ArrayList<>(sample.size());
+            for (DroppedStatement d : sample) {
+                physical.add(new DroppedStatement(bodyStart + d.line() + 1, d.text(), d.reason(),
+                    d.unsupported()));
+            }
+            return new StatementLosses(total, physical);
         }
     }
 
@@ -1675,14 +1780,39 @@ public final class DslParser {
         parseFlowchart(lines, header, null, null, sink);
         // Convert the sink's 0-based body indices to 1-based physical lines (bodyStart + i + 1),
         // exactly as detectUnsupportedConstruct does.
-        List<DroppedStatement> dropped = new ArrayList<>(sink.dropped.size());
-        for (DroppedStatement d : sink.dropped) {
-            dropped.add(new DroppedStatement(bodyStart + d.line() + 1, d.text(), d.reason(),
-                d.unsupported()));
-        }
+        StatementLosses dropped = sink.dropped.physical(bodyStart);
         return new FlowchartBodyCensus(sink.statements,
             sink.firstStatementLine < 0 ? -1 : bodyStart + sink.firstStatementLine + 1,
-            sink.droppedTotal, dropped);
+            dropped.total(), dropped.sample(), sink.altered.physical(bodyStart));
+    }
+
+    public record StatementLosses(int total, List<DroppedStatement> sample) {
+        public StatementLosses {
+            sample = List.copyOf(sample);
+        }
+    }
+
+    /// Observes the real sequence or state parse instead of maintaining a second grammar.
+    public static StatementLosses graphStatementLosses(String src) {
+        if (src == null || src.isBlank() || exceedsSourceCap(src)) {
+            return null;
+        }
+        String[] rawLines = src.split("\\R");
+        int bodyStart = preambleEnd(rawLines);
+        if (bodyStart >= rawLines.length) {
+            return null;
+        }
+        String[] lines = bodyLines(rawLines, bodyStart);
+        String[] header = lines[0].strip().split("\\s+");
+        BodySink sink = new BodySink();
+        switch (canonicalDiagramType(header[0])) {
+            case "sequence" -> parseSequence(lines, header, null, sink);
+            case "state", "statediagram" -> parseStateDiagram(lines, header, null, sink);
+            default -> {
+                return null;
+            }
+        }
+        return sink.dropped.physical(bodyStart);
     }
 
     /// Scan a FLOWCHART body for the first statement-level unsupported construct (plan 933eed50 F2),
@@ -1878,7 +2008,9 @@ public final class DslParser {
     /// A resolved stroke override for a `linkStyle` edge (plan sirentide-node-edge-styling): a
     /// parse-validated `stroke` colour and/or a bounded `width`; either may be `null` (that facet keeps
     /// its default). Never both-null (the parser drops an all-empty directive).
-    private record StrokeStyle(String stroke, Double width) {}
+    private record StrokeStyle(String stroke, Double width, int sourceLine) {}
+
+    private record ClassAssignment(String name, int sourceLine) {}
 
     /// The upper bound on a parsed `stroke-width` (px). A width beyond this is REJECTED (drops to the
     /// default) rather than clamped — a fail-closed guard so no absurd/hostile magnitude reaches an
@@ -1901,121 +2033,113 @@ public final class DslParser {
     /// `classDef status-danger fill:#450a0a` keeps the canonical danger stroke + severity stroke-width
     /// — the "never color-only" API promise survives the supported override. Successive built-in-name
     /// classDefs accumulate facets (each merges over the current style, per-prop last-wins).
-    private static void parseClassDef(String body, Map<String, ClassStyle> classStyles) {
-        String[] kv = splitKeyword(body);   // <name> | <props>
-        String name = kv[0].strip();
-        if (name.isEmpty() || kv[1].isEmpty()) {
+    private static void parseClassDef(String body, Map<String, ClassStyle> classStyles,
+                                      BodySink sink, int lineIndex, String line) {
+        String[] fields = splitKeyword(body);
+        String name = fields[0];
+        if (name.isEmpty() || fields[1].isEmpty()) {
+            flowStyleCaveat(sink, lineIndex, line, "classDef needs a name and properties");
             return;
         }
-        String fill = null;
-        String stroke = null;
-        Double strokeWidth = null;
-        String textColor = null;
-        // Props are comma- or space-separated `key:value`.
-        for (String prop : kv[1].split("[,\\s]+")) {
-            int colon = prop.indexOf(':');
-            if (colon < 0) {
-                continue;
-            }
-            String key = prop.substring(0, colon).strip();
-            String val = prop.substring(colon + 1).strip();
-            if (key.equalsIgnoreCase("fill")) {
-                if (SirentideContract.isHexColor(val)) {
-                    fill = SirentideContract.normalizeColor(val);
-                }
-            } else if (key.equalsIgnoreCase("stroke")) {
-                if (SirentideContract.isHexColor(val)) {
-                    stroke = SirentideContract.normalizeColor(val);
-                }
-            } else if (key.equalsIgnoreCase("stroke-width")) {
-                Double w = parseStrokeWidth(val);
-                if (w != null) {
-                    strokeWidth = w;
-                }
-            } else if (key.equalsIgnoreCase("color")) {
-                if (SirentideContract.isHexColor(val)) {
-                    textColor = SirentideContract.normalizeColor(val);
-                }
-            }
-        }
+        ClassStyle next = readStyleProperties(fields[1], true, sink, lineIndex, line);
         if (STATUS_CLASSES.containsKey(name)) {
-            // FACET-MERGE for a built-in status class (review sirentide/482 F2): a facet the author did
-            // not (validly) supply keeps its currently registered value — initially the built-in seed —
-            // so a fill-only override preserves the canonical severity border. Delete-mutant (drop this
-            // branch → plain put) is RED via the fill-only/stroke-only override discriminators.
+            // Built-in status styles keep their default facets unless the author replaces them.
             ClassStyle base = classStyles.getOrDefault(name, STATUS_CLASSES.get(name));
-            classStyles.put(name, new ClassStyle(
-                fill != null ? fill : base.fill(),
-                stroke != null ? stroke : base.stroke(),
-                strokeWidth != null ? strokeWidth : base.strokeWidth(),
-                textColor != null ? textColor : base.textColor()));
-            return;
+            next = new ClassStyle(
+                next.fill() != null ? next.fill() : base.fill(),
+                next.stroke() != null ? next.stroke() : base.stroke(),
+                next.strokeWidth() != null ? next.strokeWidth() : base.strokeWidth(),
+                next.textColor() != null ? next.textColor() : base.textColor());
         }
-        classStyles.put(name, new ClassStyle(fill, stroke, strokeWidth, textColor));
+        classStyles.put(name, next);
     }
 
     /// Parse a `linkStyle <index[,index…]|default> <prop>[,<prop>…]` directive. The first
     /// whitespace-separated token is the target (`default` or a comma-separated list of non-negative
-    /// drawn-edge indices); the rest is the stroke props ({@link #parseStrokeProps}). A directive with
+    /// drawn-edge indices); the rest is the stroke props ({@link #readStyleProperties}). A directive with
     /// no valid prop is inert. Unparseable indices are skipped; `default` sets the fallback. Malformed
     /// never throws (DESIGN §6).
     private static void parseLinkStyle(String body, Map<Integer, StrokeStyle> byIndex,
-                                       StrokeStyle[] defaultHolder) {
-        String[] kv = splitKeyword(body);   // <target> | <props>
-        String target = kv[0].strip();
-        if (target.isEmpty() || kv[1].isEmpty()) {
+                                       StrokeStyle[] defaultHolder, BodySink sink, int lineIndex, String line) {
+        String[] fields = splitKeyword(body);
+        String target = fields[0];
+        if (target.isEmpty() || fields[1].isEmpty()) {
+            flowStyleCaveat(sink, lineIndex, line, "linkStyle needs an edge target and properties");
             return;
         }
-        StrokeStyle st = parseStrokeProps(kv[1]);
-        if (st == null) {
-            return;   // no valid stroke/stroke-width → inert
+        ClassStyle properties = readStyleProperties(fields[1], false, sink, lineIndex, line);
+        if (properties.stroke() == null && properties.strokeWidth() == null) {
+            return;
         }
+        StrokeStyle style = new StrokeStyle(properties.stroke(), properties.strokeWidth(), lineIndex);
         if (target.equalsIgnoreCase("default")) {
-            defaultHolder[0] = st;
+            defaultHolder[0] = style;
             return;
         }
-        for (String tok : target.split(",")) {
-            String t = tok.strip();
-            if (t.isEmpty()) {
-                continue;
-            }
+        boolean invalid = false;
+        for (String token : target.split(",", -1)) {
             try {
-                int idx = Integer.parseInt(t);
-                if (idx >= 0) {
-                    byIndex.put(idx, st);
+                int index = Integer.parseInt(token.strip());
+                if (index >= 0) {
+                    byIndex.put(index, style);
+                } else {
+                    invalid = true;
                 }
             } catch (NumberFormatException ignored) {
-                // a non-numeric, non-`default` target is inert
+                invalid = true;
             }
+        }
+        if (invalid) {
+            flowStyleCaveat(sink, lineIndex, line, "one or more linkStyle indices were invalid");
         }
     }
 
-    /// Parse the `stroke:`/`stroke-width:` props shared by `linkStyle` (and reused nowhere else) into a
-    /// {@link StrokeStyle}, or `null` when neither validated. `stroke` uses the SHARED hex-only colour
-    /// guard + normalize (the exact per-node-fill path); `stroke-width` the bounded numeric guard. A
-    /// non-conforming value is DROPPED — it never reaches an attribute. LAST occurrence wins.
-    private static StrokeStyle parseStrokeProps(String props) {
+    /// Read both style directives through the same colour and width guards. Class definitions
+    /// also accept node fill and text colour. The last valid property of a given kind wins.
+    private static ClassStyle readStyleProperties(String body, boolean nodeStyle, BodySink sink,
+                                                  int lineIndex, String line) {
+        String fill = null;
         String stroke = null;
         Double width = null;
-        for (String prop : props.split("[,\\s]+")) {
-            int colon = prop.indexOf(':');
+        String textColor = null;
+        boolean invalid = false;
+        for (String property : body.split("[,\\s]+")) {
+            int colon = property.indexOf(':');
             if (colon < 0) {
+                invalid = true;
                 continue;
             }
-            String key = prop.substring(0, colon).strip();
-            String val = prop.substring(colon + 1).strip();
+            String key = property.substring(0, colon).strip();
+            String value = property.substring(colon + 1).strip();
+            if (key.equalsIgnoreCase("stroke-width")) {
+                Double candidate = parseStrokeWidth(value);
+                if (candidate == null) {
+                    invalid = true;
+                } else {
+                    width = candidate;
+                }
+                continue;
+            }
+            if (!SirentideContract.isHexColor(value)) {
+                invalid = true;
+                continue;
+            }
+            String color = SirentideContract.normalizeColor(value);
             if (key.equalsIgnoreCase("stroke")) {
-                if (SirentideContract.isHexColor(val)) {
-                    stroke = SirentideContract.normalizeColor(val);
-                }
-            } else if (key.equalsIgnoreCase("stroke-width")) {
-                Double w = parseStrokeWidth(val);
-                if (w != null) {
-                    width = w;
-                }
+                stroke = color;
+            } else if (nodeStyle && key.equalsIgnoreCase("fill")) {
+                fill = color;
+            } else if (nodeStyle && key.equalsIgnoreCase("color")) {
+                textColor = color;
+            } else {
+                invalid = true;
             }
         }
-        return (stroke == null && width == null) ? null : new StrokeStyle(stroke, width);
+        if (invalid || (fill == null && stroke == null && width == null && textColor == null)) {
+            String directive = nodeStyle ? "classDef" : "linkStyle";
+            flowStyleCaveat(sink, lineIndex, line, "invalid or unsupported " + directive + " properties were ignored");
+        }
+        return new ClassStyle(fill, stroke, width, textColor);
     }
 
     /// Parse a `stroke-width` value into a bounded, finite, NON-NEGATIVE number of pixels, or `null`
@@ -2044,21 +2168,61 @@ public final class DslParser {
     /// whitespace-separated token is the class name; everything before it is the comma-separated id
     /// list. An empty id list or missing name is inert. A later assignment for an id overrides an
     /// earlier one (last-wins), mirroring mermaid.
-    private static void parseClassAssign(String body, Map<String, String> nodeClass) {
-        int lastSp = Math.max(body.lastIndexOf(' '), body.lastIndexOf('\t'));
-        if (lastSp < 0) {
-            return;   // no `<ids> <name>` split → inert
-        }
-        String name = body.substring(lastSp + 1).strip();
-        String ids = body.substring(0, lastSp).strip();
-        if (name.isEmpty() || ids.isEmpty()) {
+    private static void parseClassAssign(String body, Map<String, ClassAssignment> nodeClass,
+                                         BodySink sink, int lineIndex, String line) {
+        int lastSpace = Math.max(body.lastIndexOf(' '), body.lastIndexOf('\t'));
+        if (lastSpace < 0) {
+            flowStyleCaveat(sink, lineIndex, line, "class needs node ids and a class name");
             return;
         }
+        String name = body.substring(lastSpace + 1).strip();
+        String ids = body.substring(0, lastSpace).strip();
+        boolean present = false;
+        boolean shortened = false;
         for (String id : ids.split("[,\\s]+")) {
-            String trimmed = id.strip();
-            if (!trimmed.isEmpty()) {
-                nodeClass.put(cap(trimmed), name);
+            if (!name.isEmpty() && !id.isBlank()) {
+                present = true;
+                shortened |= id.length() > MAX_LABEL_LEN;
+                nodeClass.put(cap(id), new ClassAssignment(name, lineIndex));
             }
+        }
+        if (!present) {
+            flowStyleCaveat(sink, lineIndex, line, "class needs node ids and a class name");
+        } else if (shortened) {
+            flowStyleCaveat(sink, lineIndex, line, "a node id in a class assignment was shortened");
+        }
+    }
+
+    private static void reportUnusedFlowStyles(BodySink sink, String[] lines, Set<String> nodeIds,
+            Map<String, ClassStyle> defined, Map<String, ClassAssignment> assignments,
+            Map<Integer, StrokeStyle> indexed, StrokeStyle fallback, int edges) {
+        Set<Integer> unmatchedClasses = new LinkedHashSet<>();
+        for (var entry : assignments.entrySet()) {
+            ClassAssignment assignment = entry.getValue();
+            if (!nodeIds.contains(entry.getKey()) || !defined.containsKey(assignment.name())) {
+                unmatchedClasses.add(assignment.sourceLine());
+            }
+        }
+        for (int line : unmatchedClasses) {
+            sink.altered(line, lines[line].strip(), "a class assignment names an undeclared node or class");
+        }
+        Set<Integer> unmatchedStyles = new LinkedHashSet<>();
+        indexed.forEach((index, style) -> {
+            if (index >= edges) {
+                unmatchedStyles.add(style.sourceLine());
+            }
+        });
+        if (fallback != null && edges == 0) {
+            unmatchedStyles.add(fallback.sourceLine());
+        }
+        for (int line : unmatchedStyles) {
+            sink.altered(line, lines[line].strip(), "linkStyle names an edge that was not drawn");
+        }
+    }
+
+    private static void flowStyleCaveat(BodySink sink, int lineIndex, String line, String reason) {
+        if (sink != null) {
+            sink.altered(lineIndex, line, reason);
         }
     }
 
@@ -2073,29 +2237,48 @@ public final class DslParser {
     /// FIRST `[` (with a matching `]`) delimits an explicit title; before it is the id. Without a
     /// bracket the whole tail is the (unquoted) title and its first whitespace token is the id.
     /// Title/id are `cap()`'d; a missing title defaults to the id (mermaid semantics). Never throws.
-    private static OpenCluster parseSubgraphOpen(String rest, int depth, int counter) {
+    private static OpenCluster parseSubgraphOpen(String rest, int depth, int counter, BodySink sink,
+                                                 int lineIndex, String line) {
         String id;
         String title;
         int open = rest.indexOf('[');
         int close = open >= 0 ? rest.indexOf(']', open + 1) : -1;
         if (open >= 0 && close > open) {
-            title = cap(unquote(rest.substring(open + 1, close).strip()));
+            title = unquote(rest.substring(open + 1, close).strip());
             String idPart = rest.substring(0, open).strip();
-            id = idPart.isEmpty() ? (title.isEmpty() ? autoClusterId(counter) : title) : cap(idPart);
+            id = idPart.isEmpty() ? (title.isEmpty() ? autoClusterId(counter) : title) : idPart;
+            if (sink != null && !rest.substring(close + 1).isBlank()) {
+                sink.altered(lineIndex, line, "text after a subgraph title was ignored");
+            }
         } else if (rest.isEmpty()) {
             id = autoClusterId(counter);
             title = "";
         } else {
-            title = cap(unquote(rest));
+            title = unquote(rest);
             int sp = rest.indexOf(' ');
-            String idPart = (rest.startsWith("\"") || sp < 0) ? title : cap(rest.substring(0, sp).strip());
+            String idPart = (rest.startsWith("\"") || sp < 0) ? title : rest.substring(0, sp).strip();
             id = idPart.isEmpty() ? autoClusterId(counter) : idPart;
+            if (sink != null && open >= 0) {
+                sink.altered(lineIndex, line, "a bracketed subgraph title has no closing bracket");
+            }
         }
         // A blank title falls back to the id so the frame's top band always says something.
         if (title.isEmpty()) {
             title = id;
         }
-        return new OpenCluster(id, title, depth);
+        if (sink != null && (id.length() > MAX_LABEL_LEN || title.length() > MAX_LABEL_LEN)) {
+            sink.altered(lineIndex, line, "a flowchart subgraph id or title was shortened");
+        }
+        return new OpenCluster(cap(id), cap(title), depth, lineIndex);
+    }
+
+    private static void finishCluster(OpenCluster cluster, List<FlowCluster> clusters, BodySink sink,
+                                      String[] lines) {
+        if (sink != null && cluster.members.isEmpty()) {
+            sink.altered(cluster.sourceLine, lines[cluster.sourceLine].strip(),
+                "an empty subgraph has no drawn frame");
+        }
+        clusters.add(cluster.freeze());
     }
 
     private static String autoClusterId(int counter) {
@@ -2121,11 +2304,13 @@ public final class DslParser {
         final String title;
         final int depth;
         final List<String> members = new ArrayList<>();
+        final int sourceLine;
 
-        OpenCluster(String id, String title, int depth) {
+        OpenCluster(String id, String title, int depth, int sourceLine) {
             this.id = id;
             this.title = title;
             this.depth = depth;
+            this.sourceLine = sourceLine;
         }
 
         FlowCluster freeze() {
@@ -2344,7 +2529,33 @@ public final class DslParser {
         return new String[] {line.substring(0, colon), raw.isEmpty() ? null : raw};
     }
 
-    private static String[] parseEndpoint(String tok) {
+    private record Endpoint(String id, String label, String shape, String color, boolean shortened) {
+        Endpoint(String id, String label, String shape, String color) {
+            this(cap(id), label == null ? null : cap(label), shape, color,
+                id.length() > MAX_LABEL_LEN || (label != null && label.length() > MAX_LABEL_LEN));
+        }
+    }
+
+    // Bare graph ids may contain spaces and hyphens. Reserve statement punctuation and the
+    // distinguishable shapes of unsupported edge operators without mistaking A--B for an edge.
+    private static final Pattern UNPARSED_EDGE = Pattern.compile(
+        "(?<!\\S)(?:--[ox]|[ox]--|(?:--|-\\.|==)(?!\\S))|--[ox](?=\\s|[A-Z]|$)");
+
+    // Before another edge operator, a two-character opener attached to the id can start an
+    // unsupported edge-text clause (A-- text -->B). Keep the same spelling in a standalone id.
+    private static final Pattern ATTACHED_EDGE_TEXT = Pattern.compile("(?:--|-\\.|==)(?=\\s+\\S)");
+
+    private static boolean hasUnparsedGraphSyntax(String id) {
+        return id.indexOf(';') >= 0 || id.contains(":::") || UNPARSED_EDGE.matcher(id).find();
+    }
+
+    private static boolean hasUnparsedFlowEndpointSyntax(String id, boolean beforeEdge) {
+        // The dotted text form ends with .-> rather than a complete -.-> operator.
+        return hasUnparsedGraphSyntax(id) || id.contains(".->")
+            || (beforeEdge && ATTACHED_EDGE_TEXT.matcher(id).find());
+    }
+
+    private static Endpoint parseEndpoint(String tok, boolean beforeEdge) {
         tok = tok.strip();
         if (tok.isEmpty()) {
             return null;
@@ -2368,10 +2579,10 @@ public final class DslParser {
         if (open < 0) {
             // Bare id: no delimiter. A trailing `#hex` on a bare id is ambiguous (a colour, or part of
             // a multi-word id?) → DROP rather than guess. Any other bare token stays a plain id.
-            if (trailingHex(tok) != null) {
+            if (trailingHex(tok) != null || hasUnparsedFlowEndpointSyntax(tok, beforeEdge)) {
                 return null;
             }
-            return new String[] {cap(tok), null, null, null};   // bare id, default colour
+            return new Endpoint(tok, null, null, null);   // bare id, default colour
         }
         // The SHAPE within the family is decided LONGEST-DELIMITER-FIRST off the char that FOLLOWS the
         // opener: `([`→stadium before `[`→rect, `((`→circle before `(`→rounded, `{{`→hexagon before
@@ -2419,7 +2630,7 @@ public final class DslParser {
         }
         int openLen = closeStr.length();   // the opener is the same length as its closer (1 or 2)
         String id = tok.substring(0, open).strip();
-        if (id.isEmpty()) {
+        if (id.isEmpty() || hasUnparsedFlowEndpointSyntax(id, beforeEdge)) {
             return null;
         }
         int close = shapeCloser(tok, open + openLen, closeStr);
@@ -2447,7 +2658,7 @@ public final class DslParser {
         if (hasDslDelimiterOutsideMath(label)) {
             return null;
         }
-        return new String[] {cap(id), cap(label.strip()), shape, color};
+        return new Endpoint(id, label.strip(), shape, color);
     }
 
     /// Finds the node-shape closer: the first `closeCh` at or after `from` that is NOT inside a
@@ -2531,11 +2742,11 @@ public final class DslParser {
     /// Returns true IFF this call NEWLY registered the id (so the caller assigns cluster membership on
     /// first sight only) — false for an already-seen id or one dropped past the node cap.
     private static boolean registerNode(LinkedHashMap<String, String> map, Map<String, String> shapes,
-                                        Map<String, String> colors, String[] nd) {
-        String id = nd[0];
-        String decoratedLabel = nd[1];   // null when the token was bare
-        String shape = nd[2];            // null when the token was bare
-        String color = nd[3];            // null when no trailing `#hex` colour
+                                        Map<String, String> colors, Endpoint node) {
+        String id = node.id();
+        String decoratedLabel = node.label();
+        String shape = node.shape();
+        String color = node.color();
         boolean newlyRegistered = false;
         if (!map.containsKey(id)) {
             if (map.size() >= MAX_NODES) {
@@ -2553,6 +2764,13 @@ public final class DslParser {
             colors.put(id, color);   // first colour-bearing occurrence wins the colour
         }
         return newlyRegistered;
+    }
+
+    private static boolean hasConflictingNodeDecoration(Endpoint node, Map<String, String> labels,
+            Map<String, String> shapes, Map<String, String> colors) {
+        return (node.label() != null && !node.label().equals(labels.get(node.id())))
+            || (node.shape() != null && !node.shape().equals(shapes.get(node.id())))
+            || (node.color() != null && !node.color().equals(colors.get(node.id())));
     }
 
     /// Parses a sequence diagram: actors across the top and time-ordered messages between them.
@@ -2597,92 +2815,109 @@ public final class DslParser {
     ///     (no open block) is IGNORED.
     /// Any block still open at end-of-input is closed at the last message (never throws). `else`/`and`
     /// on a block that ends up EMPTY, or a divider past the last message, is skipped in layout.
-    private static Diagram parseSequence(String[] lines, String[] header, String textColor) {
-        // Header `nodecolor=#hex` colours ALL actor heads (per-actor colours are a follow-up — no
-        // actor-decl syntax yet). null → the layout's built-in head fill.
+    private static Diagram parseSequence(String[] lines, String[] header, String textColor,
+                                         BodySink sink) {
         String nodeColor = parseNodeColor(header);
         LinkedHashSet<String> actors = new LinkedHashSet<>();
+        Map<String, String> actorLabels = new LinkedHashMap<>();
         List<SeqMessage> messages = new ArrayList<>();
         List<SeqBlock> blocks = new ArrayList<>();
         List<SeqNote> notes = new ArrayList<>();
         List<SeqLifecycle> lifecycles = new ArrayList<>();
-        Deque<OpenBlock> stack = new ArrayDeque<>();   // innermost open block on top
+        Set<LifecycleKind> observedLifecycles = sink == null ? null : new LinkedHashSet<>();
+        Map<String, Integer> openActivations = sink == null ? null : new java.util.HashMap<>();
+        SequenceFrames frames = new SequenceFrames();
         boolean bodyHadContent = false;
         for (int i = 1; i < lines.length; i++) {
             String line = lines[i].strip();
             if (line.isEmpty()) {
                 continue;
             }
-            bodyHadContent = true;   // a non-blank body line existed (even if it turns out malformed)
-            // A leading block / note / lifecycle keyword on an ARROWLESS line is a directive, not a
-            // message (the no-arrow guard keeps a real message whose sender is spelled like a keyword
-            // parsing as a message). Try the block keywords first, then note/create/destroy.
-            if (scanSeqArrow(line) == null) {
-                if (handleBlockKeyword(line, messages, blocks, stack)) {
-                    continue;
-                }
-                SeqDirectiveResult directive =
-                    handleNoteOrLifecycle(line, actors, notes, lifecycles, messages.size());
-                if (directive == SeqDirectiveResult.NOTE_CAP_EXCEEDED) {
-                    // Preserve exactly the first excess note in a bounded Sequence IR. Its count is a
-                    // truthful overflow marker across the parse boundary; SequenceLayout rejects it
-                    // before caption/title/theme can decorate a generic Empty fallback.
-                    return new Sequence(new ArrayList<>(actors), messages, textColor, nodeColor,
-                        bodyHadContent, blocks, notes, lifecycles);
-                }
-                if (directive == SeqDirectiveResult.CONSUMED) {
-                    continue;
-                }
+            bodyHadContent = true;
+            if (declareSequenceParticipant(line, actors, actorLabels, sink, i)) {
+                continue;
             }
-            // Peel the OPTIONAL label at the FIRST colon, ANY spacing (`B : hi`, `B: hi`, `B:hi` —
-            // requiring " : " silently broke the common no-space form: Lattice, sirentide/33). The
-            // arrow lives in the pre-colon HEAD, so an arrow token in the label is inert
-            // (operator-scan discipline, mirrors the flowchart); a colon INSIDE the label survives
-            // because only the FIRST colon delimits. Actor names cannot contain ':' (as before).
+            // Colons belong to the message/directive grammar. Arrows in a label or note body
+            // must not turn its head into a message.
             String[] peeled = peelLabel(line);
             String head = peeled[0];
-            String label = peeled[1] == null ? null : cap(peeled[1]);
-            // Scan the head for the arrow token (leftmost, longest-at-position). null → no arrow → drop.
             SeqArrow arrow = scanSeqArrow(head);
-            if (arrow == null) {
-                continue;   // no arrow token in the head → malformed, drop the line
+            if (arrow == null || hasCreateAlias(line)) {
+                if (arrow == null && frames.consume(line, messages.size(), blocks, sink, i)) {
+                    continue;
+                }
+                SeqDirectiveResult directive = handleNoteOrLifecycle(
+                    line, actors, actorLabels, notes, lifecycles, messages.size(), observedLifecycles, sink, i);
+                if (directive == SeqDirectiveResult.NOTE_CAP_EXCEEDED) {
+                    // Keep only the first excess note as the existing typed layout cap marker.
+                    return new Sequence(new ArrayList<>(actors), messages, textColor, nodeColor,
+                        bodyHadContent, blocks, notes, lifecycles, actorLabels);
+                }
+                if (directive == SeqDirectiveResult.NOT_DIRECTIVE) {
+                    sequenceLoss(sink, i, line, "no recognized sequence message or directive", false);
+                }
+                continue;
             }
-            String from = cap(head.substring(0, arrow.pos()).strip());
+
+            String fromRaw = head.substring(0, arrow.pos()).strip();
             String toRaw = head.substring(arrow.pos() + arrow.len()).strip();
-            // Activation-bar sigil (mermaid `->>+ B` / `-->>- B`): a `+`/`-` immediately after the
-            // arrow is activation SYNTAX, not part of the actor name. Bars are drawn, but from
-            // IMPLICIT activation in SequenceLayout (a call activates its callee, a reply ends
-            // it), so the sigil changes nothing and is only consumed — otherwise it silently
-            // mints a WRONG actor literally named `+ B` (the playground
-            // silent-mint finding). Actor names may not begin with `+`/`-` as a result — reserved.
-            // A well-formed activation carries EXACTLY ONE sigil: after consuming it the target
-            // must be a real actor name, so a STILL-sigil-prefixed or empty remainder (`->>++C`,
-            // `-->>--C`, `->>+ ` with no target) is malformed activation grammar and DROPS the whole
-            // line rather than minting a `+C` phantom (Lattice 7141 finding 3).
-            if (!toRaw.isEmpty() && (toRaw.charAt(0) == '+' || toRaw.charAt(0) == '-')) {
+            // A single Mermaid activation sigil is syntax, not part of an actor's id. Layout
+            // derives its existing implicit activation bars from the messages.
+            char activation = toRaw.isEmpty() ? 0 : toRaw.charAt(0);
+            if (activation == '+' || activation == '-') {
                 toRaw = toRaw.substring(1).strip();
                 if (toRaw.isEmpty() || toRaw.charAt(0) == '+' || toRaw.charAt(0) == '-') {
-                    continue;   // malformed activation (empty or repeated sigil) → drop the line
+                    sequenceLoss(sink, i, line, "malformed sequence activation target", false);
+                    continue;
                 }
             }
-            String to = cap(toRaw);
-            if (from.isEmpty() || to.isEmpty()) {
-                continue;   // empty endpoint → malformed, drop the line
+            if (fromRaw.isEmpty() || toRaw.isEmpty()) {
+                sequenceLoss(sink, i, line, "a sequence message is missing an endpoint", false);
+                continue;
             }
-            // Register both endpoints (first-seen order), each subject to the actor cap. A message is
-            // kept only if BOTH endpoints registered (so an over-cap actor drops its messages too).
+            String from = cap(fromRaw);
+            String to = cap(toRaw);
             registerActor(actors, from);
             registerActor(actors, to);
-            if (messages.size() < MAX_DATA_ROWS && actors.contains(from) && actors.contains(to)) {
-                messages.add(new SeqMessage(from, to, label, arrow.reply()));
+            if (messages.size() >= MAX_DATA_ROWS || !actors.contains(from) || !actors.contains(to)) {
+                sequenceLoss(sink, i, line, "sequence actor or message limit exceeded", false);
+                continue;
             }
+            String label = peeled[1];
+            if (fromRaw.length() > MAX_LABEL_LEN || toRaw.length() > MAX_LABEL_LEN
+                || (label != null && label.length() > MAX_LABEL_LEN)) {
+                sequenceLoss(sink, i, line, "a sequence actor id or message label was shortened", false);
+            }
+            if (openActivations != null) {
+                // Mirrors SequenceLayout: calls open the callee, replies close the sender's last
+                // open bar. A matching sigil has no author-visible effect to report as lost.
+                if (arrow.reply()) {
+                    int open = openActivations.getOrDefault(from, 0);
+                    if (activation == '+' || (activation == '-' && open == 0)) {
+                        sequenceLoss(sink, i, line, "explicit sequence activation disagrees with implicit bars", true);
+                    }
+                    if (open > 0) {
+                        openActivations.put(from, open - 1);
+                    }
+                } else {
+                    if (activation == '-') {
+                        sequenceLoss(sink, i, line, "explicit sequence activation disagrees with implicit bars", true);
+                    }
+                    openActivations.merge(to, 1, Integer::sum);
+                }
+            }
+            messages.add(new SeqMessage(from, to, label == null ? null : cap(label), arrow.reply()));
         }
-        // Unclosed blocks at end-of-input close at the last message (innermost first). Never throw.
-        while (!stack.isEmpty()) {
-            blocks.add(stack.pop().close(messages.size() - 1));
-        }
+        frames.finish(messages.size(), blocks, sink);
         return new Sequence(new ArrayList<>(actors), messages, textColor, nodeColor, bodyHadContent,
-            blocks, notes, lifecycles);
+            blocks, notes, lifecycles, actorLabels);
+    }
+
+    private static void sequenceLoss(BodySink sink, int line, String text, String reason,
+                                     boolean unsupported) {
+        if (sink != null) {
+            sink.drop(line, text, reason, unsupported);
+        }
     }
 
     /// The reserved leading NOTE / LIFECYCLE keywords (M2 enrichment). A line whose first token is one
@@ -2690,10 +2925,76 @@ public final class DslParser {
     private static final String KW_NOTE = "note";
     private static final String KW_CREATE = "create";
     private static final String KW_DESTROY = "destroy";
-    /// An optional `participant` filler after `create`/`destroy` (mermaid `create participant X`).
+    /// Optional kind keywords after lifecycle verbs.
     private static final String KW_PARTICIPANT = "participant";
+    private static final String KW_ACTOR = "actor";
 
-    /// Handles a note / create / destroy directive line (already known to be arrowless). Returns
+    /// Registers a participant id in declaration order and optionally assigns an independent label.
+    private static boolean declareSequenceParticipant(String line, LinkedHashSet<String> actors,
+            Map<String, String> actorLabels, BodySink sink, int lineIndex) {
+        String[] declaration = splitKeyword(line);
+        if (!declaration[0].equals(KW_PARTICIPANT)) {
+            return false;
+        }
+        String[] idAndAlias = splitKeyword(declaration[1]);
+        String id = idAndAlias[0];
+        String aliasClause = idAndAlias[1];
+        boolean hasAliasKeyword = splitKeyword(aliasClause)[0].equals("as");
+        if (!hasAliasKeyword && scanSeqArrow(peelLabel(line)[0]) != null) {
+            // An actor called 'participant' can still send a message. In a real declaration,
+            // a quoted or unquoted alias after 'as' may contain an arrow as literal text.
+            return false;
+        }
+        if (registerSequenceParticipant(id, aliasClause, actors, actorLabels, sink, lineIndex, line) == null) {
+            sequenceLoss(sink, lineIndex, line, "malformed participant declaration", false);
+        }
+        return true;
+    }
+
+    private static String registerSequenceParticipant(String id, String aliasClause,
+            LinkedHashSet<String> actors, Map<String, String> actorLabels, BodySink sink,
+            int lineIndex, String line) {
+        String label = participantLabel(aliasClause);
+        if (id.isEmpty() || id.indexOf(':') >= 0 || id.startsWith("+") || id.startsWith("-")
+            || label == null) {
+            return null;
+        }
+        String actor = cap(id);
+        registerActor(actors, actor);
+        if (!actors.contains(actor)) {
+            sequenceLoss(sink, lineIndex, line, "sequence actor limit exceeded", false);
+        } else if (!label.isEmpty()) {
+            String display = cap(label);
+            String previous = actorLabels.putIfAbsent(actor, display);
+            if (previous != null && !previous.equals(display)) {
+                sequenceLoss(sink, lineIndex, line, "conflicting label for a declared participant", false);
+            } else if (id.length() > MAX_LABEL_LEN || label.length() > MAX_LABEL_LEN) {
+                sequenceLoss(sink, lineIndex, line, "a participant id or label was shortened", false);
+            }
+        } else if (id.length() > MAX_LABEL_LEN) {
+            sequenceLoss(sink, lineIndex, line, "a participant id was shortened", false);
+        }
+        return actor;
+    }
+
+    /// Empty means a bare declaration; null means its optional `as` clause was malformed.
+    private static String participantLabel(String rest) {
+        if (rest.isEmpty()) {
+            return "";
+        }
+        String[] alias = splitKeyword(rest);
+        if (!alias[0].equals("as")) {
+            return null;
+        }
+        String text = alias[1];
+        if (text.startsWith("\"") != text.endsWith("\"") || text.equals("\"")) {
+            return null;
+        }
+        String label = unquote(text);
+        return label.isBlank() ? null : label;
+    }
+
+    /// Handles a note / create / destroy directive line (arrowless, or a create alias). Returns
     /// CONSUMED when the first token was one of those keywords (added an event or swallowed an inert
     /// malformed directive), NOT_DIRECTIVE when the caller should fall through to message parsing,
     /// or NOTE_CAP_EXCEEDED for the first valid note past the explicit bound. `atMsg` is
@@ -2706,41 +3007,75 @@ public final class DslParser {
         NOTE_CAP_EXCEEDED
     }
 
+    private record LifecycleKind(String actor, boolean create) {}
+
+    private static boolean hasCreateAlias(String line) {
+        String[] directive = splitKeyword(line);
+        if (!directive[0].equals(KW_CREATE)) {
+            return false;
+        }
+        String[] declaration = splitKeyword(stripLifecycleKind(directive[1], true));
+        return splitKeyword(declaration[1])[0].equals("as");
+    }
+
     private static SeqDirectiveResult handleNoteOrLifecycle(
-        String line, LinkedHashSet<String> actors, List<SeqNote> notes,
-        List<SeqLifecycle> lifecycles, int atMsg
+        String line, LinkedHashSet<String> actors, Map<String, String> actorLabels,
+        List<SeqNote> notes, List<SeqLifecycle> lifecycles, int atMsg,
+        Set<LifecycleKind> observedLifecycles, BodySink sink, int lineIndex
     ) {
         String[] kwRest = splitKeyword(line);
-        switch (kwRest[0]) {
+        String keyword = kwRest[0].equalsIgnoreCase(KW_NOTE) ? KW_NOTE : kwRest[0];
+        switch (keyword) {
             case KW_NOTE -> {
-                SeqNote note = parseNote(kwRest[1], actors, atMsg);
+                SeqNote note = parseNote(kwRest[1], actors, atMsg, sink, lineIndex, line);
                 if (note != null) {
                     notes.add(note);
                     if (notes.size() > MAX_SEQUENCE_NOTES) {
                         return SeqDirectiveResult.NOTE_CAP_EXCEEDED;
                     }
                 }
-                // A malformed note is consumed but inert (never a stray message).
+                if (note == null) {
+                    sequenceLoss(sink, lineIndex, line, "a sequence note has invalid text, position or actors", false);
+                }
                 return SeqDirectiveResult.CONSUMED;
             }
             case KW_CREATE -> {
-                // `create [participant] X` REGISTERS the actor first-seen (create introduces it) and
-                // starts its lifeline mid-diagram. An empty/over-cap actor is inert.
-                String actor = cap(stripParticipant(kwRest[1]).strip());
+                // A create declaration introduces the actor and can name a separate display alias.
+                String rawActor = stripLifecycleKind(kwRest[1], true);
+                String[] declaration = splitKeyword(rawActor);
+                if (splitKeyword(declaration[1])[0].equals("as")) {
+                    String actor = registerSequenceParticipant(declaration[0], declaration[1], actors,
+                        actorLabels, sink, lineIndex, line);
+                    if (actor == null) {
+                        sequenceLoss(sink, lineIndex, line, "create directive has a malformed participant alias", false);
+                    } else if (actors.contains(actor)) {
+                        lifecycles.add(new SeqLifecycle(actor, true, atMsg));
+                        reportLifecycleLoss(observedLifecycles, actor, true, actor, sink, lineIndex, line);
+                    }
+                    return SeqDirectiveResult.CONSUMED;
+                }
+                String actor = cap(rawActor);
                 if (!actor.isEmpty()) {
                     registerActor(actors, actor);
                     if (actors.contains(actor)) {
                         lifecycles.add(new SeqLifecycle(actor, true, atMsg));
+                        reportLifecycleLoss(observedLifecycles, actor, true, rawActor, sink, lineIndex, line);
+                        return SeqDirectiveResult.CONSUMED;
                     }
                 }
+                sequenceLoss(sink, lineIndex, line, "create directive has no registered actor", false);
                 return SeqDirectiveResult.CONSUMED;
             }
             case KW_DESTROY -> {
                 // `destroy [participant] X` ends an ALREADY-REGISTERED actor's lifeline. An unknown /
                 // empty actor is inert (destroying a non-existent participant is meaningless).
-                String actor = cap(stripParticipant(kwRest[1]).strip());
+                String rawActor = stripLifecycleKind(kwRest[1], false);
+                String actor = cap(rawActor);
                 if (!actor.isEmpty() && actors.contains(actor)) {
                     lifecycles.add(new SeqLifecycle(actor, false, atMsg));
+                    reportLifecycleLoss(observedLifecycles, actor, false, rawActor, sink, lineIndex, line);
+                } else {
+                    sequenceLoss(sink, lineIndex, line, "destroy directive names no existing actor", false);
                 }
                 return SeqDirectiveResult.CONSUMED;
             }
@@ -2751,15 +3086,25 @@ public final class DslParser {
         }
     }
 
-    /// Strips an optional leading `participant ` filler token (mermaid `create participant X` ==
-    /// `create X`). A bare id (no filler) is returned unchanged.
-    private static String stripParticipant(String rest) {
-        String s = rest.strip();
-        if (s.equals(KW_PARTICIPANT)) {
-            return "";
+    private static void reportLifecycleLoss(Set<LifecycleKind> observed, String actor, boolean create,
+            String rawActor, BodySink sink, int lineIndex, String line) {
+        if (observed == null) {
+            return;
         }
-        if (s.startsWith(KW_PARTICIPANT + " ") || s.startsWith(KW_PARTICIPANT + "\t")) {
-            return s.substring(KW_PARTICIPANT.length()).strip();
+        if (!observed.add(new LifecycleKind(actor, create))) {
+            String directive = create ? "create" : "destroy";
+            sequenceLoss(sink, lineIndex, line, "a repeated " + directive + " directive was ignored", false);
+        } else if (rawActor.length() > MAX_LABEL_LEN) {
+            sequenceLoss(sink, lineIndex, line, "a lifecycle participant id was shortened", false);
+        }
+    }
+
+    /// Strips the optional kind keyword before the id. Mermaid accepts `actor` as a creation kind.
+    private static String stripLifecycleKind(String rest, boolean create) {
+        String s = rest.strip();
+        String[] kindAndId = splitKeyword(s);
+        if (kindAndId[0].equals(KW_PARTICIPANT) || (create && kindAndId[0].equals(KW_ACTOR))) {
+            return kindAndId[1];
         }
         return s;
     }
@@ -2771,7 +3116,8 @@ public final class DslParser {
     /// two-actor note SPANS them); `left of`/`right of` take a SINGLE actor (a second is ignored). Every
     /// referenced actor must be KNOWN (first-seen already) — an unknown actor, a missing/empty text, an
     /// unrecognized position, or no resolvable actor all yield null (malformed→inert, DESIGN §6).
-    private static SeqNote parseNote(String rest, LinkedHashSet<String> actors, int atMsg) {
+    private static SeqNote parseNote(String rest, LinkedHashSet<String> actors, int atMsg,
+            BodySink sink, int lineIndex, String line) {
         String[] peeled = peelLabel(rest);
         String head = peeled[0].strip();
         String text = peeled[1] == null ? null : cap(peeled[1]);
@@ -2780,13 +3126,13 @@ public final class DslParser {
         }
         String position;
         String actorsPart;
-        if (head.startsWith("over ")) {
+        if (head.regionMatches(true, 0, "over ", 0, "over ".length())) {
             position = "over";
             actorsPart = head.substring("over ".length()).strip();
-        } else if (head.startsWith("left of ")) {
+        } else if (head.regionMatches(true, 0, "left of ", 0, "left of ".length())) {
             position = "left";
             actorsPart = head.substring("left of ".length()).strip();
-        } else if (head.startsWith("right of ")) {
+        } else if (head.regionMatches(true, 0, "right of ", 0, "right of ".length())) {
             position = "right";
             actorsPart = head.substring("right of ".length()).strip();
         } else {
@@ -2795,24 +3141,32 @@ public final class DslParser {
         // Resolve the referenced actors: every non-empty token must be a KNOWN actor (a note does not
         // register new actors — it annotates existing ones). Any unknown token drops the whole note.
         List<String> resolved = new ArrayList<>();
-        for (String tok : actorsPart.split(",")) {
-            String a = cap(tok.strip());
-            if (a.isEmpty()) {
+        boolean shortened = peeled[1].length() > MAX_LABEL_LEN;
+        boolean emptyActor = false;
+        for (String tok : actorsPart.split(",", -1)) {
+            String rawActor = tok.strip();
+            if (rawActor.isEmpty()) {
+                emptyActor = true;
                 continue;
             }
-            if (!actors.contains(a)) {
-                return null;   // an unknown referenced actor → malformed, drop
+            String actor = cap(rawActor);
+            if (!actors.contains(actor)) {
+                return null;
             }
-            resolved.add(a);
+            shortened |= rawActor.length() > MAX_LABEL_LEN;
+            resolved.add(actor);
         }
         if (resolved.isEmpty()) {
             return null;   // no resolvable actor → inert
         }
-        // left/right annotate a SINGLE actor; over spans up to 2 (extra tokens are trimmed).
-        if (!position.equals("over")) {
-            resolved = List.of(resolved.get(0));
-        } else if (resolved.size() > 2) {
-            resolved = resolved.subList(0, 2);
+        int actorLimit = position.equals("over") ? 2 : 1;
+        if (resolved.size() > actorLimit) {
+            sequenceLoss(sink, lineIndex, line, "extra actors on a sequence note were omitted", false);
+            resolved = resolved.subList(0, actorLimit);
+        } else if (emptyActor) {
+            sequenceLoss(sink, lineIndex, line, "a sequence note has an empty actor entry", false);
+        } else if (shortened) {
+            sequenceLoss(sink, lineIndex, line, "a sequence note or its actor ids were shortened", false);
         }
         return new SeqNote(position, resolved, text, atMsg);
     }
@@ -2826,49 +3180,91 @@ public final class DslParser {
     private static final String KW_AND = "and";
     private static final String KW_END = "end";
 
-    /// Handles a block-directive line (already known to be arrowless). Returns true when the line WAS
-    /// a recognized block keyword (and was consumed — opened/divided/closed a block, or was an inert
-    /// stray), false when the first token is not a block keyword (so the caller falls through to the
-    /// normal message parse). `messages.size()` is the index the NEXT message will take — an opening
-    /// keyword anchors `fromMsg` there, a divider anchors `atMsg` there. Robustness (DESIGN §6): a
-    /// stray `else`/`and`/`end` — nothing open, or the wrong open kind — is swallowed, never throws.
-    private static boolean handleBlockKeyword(String line, List<SeqMessage> messages,
-                                              List<SeqBlock> blocks, Deque<OpenBlock> stack) {
-        String[] kwRest = splitKeyword(line);
-        String kw = kwRest[0];
-        String rest = kwRest[1];   // the free-text label after the keyword ("" when bare)
-        switch (kw) {
-            case KW_ALT, KW_LOOP, KW_PAR -> {
-                if (stack.size() < MAX_BLOCK_DEPTH) {
-                    stack.push(new OpenBlock(kw, cap(rest), messages.size(), stack.size()));
+    /// Tracks discarded frame headers too, so their ends cannot close an enclosing drawn frame.
+    private static final class SequenceFrames {
+        private final Deque<OpenBlock> stack = new ArrayDeque<>();
+        private int overflowDepth;
+
+        boolean consume(String line, int nextMessage, List<SeqBlock> blocks,
+                        BodySink sink, int lineIndex) {
+            String[] parts = splitKeyword(line);
+            String keyword = parts[0];
+            String label = parts[1];
+            switch (keyword) {
+                case KW_ALT, KW_LOOP, KW_PAR -> open(keyword, label, true, nextMessage,
+                    sink, lineIndex, line);
+                case "opt", "break", "critical", "rect" -> open(keyword, label, false, nextMessage,
+                    sink, lineIndex, line);
+                case KW_ELSE, KW_AND -> {
+                    String owner = keyword.equals(KW_ELSE) ? KW_ALT : KW_PAR;
+                    OpenBlock top = stack.peek();
+                    if (overflowDepth == 0 && top != null && top.kind.equals(owner)
+                        && top.dividers.size() < MAX_DATA_ROWS) {
+                        top.dividers.add(new Divider(nextMessage, cap(label)));
+                        if (label.length() > MAX_LABEL_LEN) {
+                            sequenceLoss(sink, lineIndex, line, "a sequence divider label was shortened", false);
+                        }
+                    } else {
+                        sequenceLoss(sink, lineIndex, line,
+                            "a sequence divider has no matching frame or exceeds the divider limit", false);
+                    }
                 }
-                // Past the nesting cap the keyword is swallowed (its `end` will hit an empty/other
-                // stack and be inert) — never allocate unboundedly, never throw.
-                return true;
-            }
-            case KW_ELSE -> {
-                OpenBlock top = stack.peek();
-                if (top != null && top.kind.equals(KW_ALT) && top.dividers.size() < MAX_DATA_ROWS) {
-                    top.dividers.add(new Divider(messages.size(), cap(rest)));
+                case KW_END -> {
+                    if (overflowDepth > 0) {
+                        overflowDepth--;
+                    } else if (stack.isEmpty()) {
+                        sequenceLoss(sink, lineIndex, line, "unmatched sequence end", false);
+                    } else {
+                        finishFrame(stack.pop(), nextMessage, blocks, sink);
+                        if (!label.isEmpty()) {
+                            sequenceLoss(sink, lineIndex, line, "text after a sequence end was ignored", false);
+                        }
+                    }
                 }
-                return true;   // a stray `else` (no alt open) is inert
-            }
-            case KW_AND -> {
-                OpenBlock top = stack.peek();
-                if (top != null && top.kind.equals(KW_PAR) && top.dividers.size() < MAX_DATA_ROWS) {
-                    top.dividers.add(new Divider(messages.size(), cap(rest)));
+                default -> {
+                    return false;
                 }
-                return true;   // a stray `and` (no par open) is inert
             }
-            case KW_END -> {
-                if (!stack.isEmpty()) {
-                    blocks.add(stack.pop().close(messages.size() - 1));
+            return true;
+        }
+
+        private void open(String kind, String label, boolean drawn, int nextMessage, BodySink sink,
+                          int lineIndex, String line) {
+            if (stack.size() >= MAX_BLOCK_DEPTH) {
+                overflowDepth++;
+                sequenceLoss(sink, lineIndex, line, "sequence frame nesting limit exceeded", false);
+                return;
+            }
+            if (!drawn) {
+                sequenceLoss(sink, lineIndex, line, "unsupported sequence frame " + kind, true);
+            } else if (label.length() > MAX_LABEL_LEN) {
+                sequenceLoss(sink, lineIndex, line, "a sequence frame label was shortened", false);
+            }
+            int depth = (int) stack.stream().filter(block -> block.drawn).count();
+            stack.push(new OpenBlock(kind, cap(label), nextMessage, depth, drawn, lineIndex, line));
+        }
+
+        void finish(int nextMessage, List<SeqBlock> blocks, BodySink sink) {
+            while (!stack.isEmpty()) {
+                OpenBlock frame = stack.pop();
+                if (frame.drawn) {
+                    sequenceLoss(sink, frame.lineIndex, frame.source, "sequence frame has no end", false);
                 }
-                return true;   // a stray `end` (nothing open) is inert
+                finishFrame(frame, nextMessage, blocks, sink);
             }
-            default -> {
-                return false;   // not a block keyword → fall through to the message parse
+        }
+
+        private static void finishFrame(OpenBlock frame, int nextMessage, List<SeqBlock> blocks,
+                                        BodySink sink) {
+            if (!frame.drawn) {
+                return;
             }
+            if (frame.fromMsg >= nextMessage) {
+                sequenceLoss(sink, frame.lineIndex, frame.source, "sequence frame contains no messages", false);
+            } else if (frame.dividers.stream().anyMatch(divider -> divider.atMsg() >= nextMessage)) {
+                sequenceLoss(sink, frame.lineIndex, frame.source, "sequence frame has a trailing divider", false);
+            }
+            blocks.add(frame.close(nextMessage - 1));
         }
     }
 
@@ -2982,13 +3378,20 @@ public final class DslParser {
         final String label;
         final int fromMsg;
         final int depth;
+        final boolean drawn;
+        final int lineIndex;
+        final String source;
         final List<Divider> dividers = new ArrayList<>();
 
-        OpenBlock(String kind, String label, int fromMsg, int depth) {
+        OpenBlock(String kind, String label, int fromMsg, int depth, boolean drawn,
+                  int lineIndex, String source) {
             this.kind = kind;
             this.label = label;
             this.fromMsg = fromMsg;
             this.depth = depth;
+            this.drawn = drawn;
+            this.lineIndex = lineIndex;
+            this.source = source;
         }
 
         SeqBlock close(int toMsg) {
@@ -3058,6 +3461,10 @@ public final class DslParser {
     /// is a hop SOURCE and the END pseudostate (id `__end__`) when it is a hop TARGET; both carry an
     /// The `state` keyword that opens a declaration or a composite block.
     private static final String KW_STATE = "state";
+    private static final Pattern STATE_ALIAS = Pattern.compile(
+        "state\\s+\"([^\"]+)\"\\s+as\\s+([^\\s#{}:\"]+)");
+    private static final Set<String> STATE_DIRECTIVES = Set.of(
+        "note", "hide", "show", "classDef", "class");
 
     /// Scan a STATE-DIAGRAM body for the first composite-state block opener (plan 8a991947 slice 2),
     /// returning its {@link UnsupportedConstruct} with a 0-BASED `line` index into `lines`, or `null`.
@@ -3097,10 +3504,8 @@ public final class DslParser {
     /// detection keys on the STATEMENT, after {@link #peelLabel} removes any `: label` tail, so a
     /// brace the author typed inside a transition label (`Idle --> Running : retry {3}`) is text and
     /// never trips this. It also requires the `state` KEYWORD to open the statement AND a brace to be
-    /// present, so a bare `state Foo` line — legal Mermaid for declaring `Foo` — is not refused by
-    /// this guard. It is NOT read as a declaration of `Foo` either: {@link #parseStateDiagram} does
-    /// not consume the keyword, so the whole line becomes one state whose id and label are
-    /// `state Foo`, separate from any `Foo` a transition names.
+    /// present. A quoted alias label is a display span, so braces inside a valid alias label
+    /// are text, just as braces inside a transition label are text.
     private static UnsupportedConstruct firstUnsupportedStateToken(String[] lines) {
         for (int i = 1; i < lines.length; i++) {
             String line = lines[i].strip();
@@ -3111,7 +3516,8 @@ public final class DslParser {
             // parser agree on what counts as the statement. Scanning the raw line instead would read a
             // brace inside a label as a block opener.
             String statement = peelLabel(line)[0].strip();
-            if (splitKeyword(statement)[0].equals(KW_STATE) && statement.indexOf('{') >= 0) {
+            if (splitKeyword(statement)[0].equals(KW_STATE) && statement.indexOf('{') >= 0
+                && !STATE_ALIAS.matcher(line).matches()) {
                 return new UnsupportedConstruct(statement, i,
                     "composite (nested) states are not supported: `" + cap(statement) + "` opens a "
                         + "state block. Sirentide's state diagrams are flat, and rendering the "
@@ -3127,7 +3533,8 @@ public final class DslParser {
     /// {@link #topLevelArrows}. Malformed rows (empty endpoint, bare `[*]`) drop, never throw
     /// (DESIGN §6). Caps {@link #MAX_NODES}/{@link #MAX_EDGES} bound the graph. Empty body → a state
     /// diagram with no states (round-trips, NOT degraded to Empty).
-    private static Diagram parseStateDiagram(String[] lines, String[] header, String textColor) {
+    private static Diagram parseStateDiagram(String[] lines, String[] header, String textColor,
+                                            BodySink sink) {
         // Composite `state X { … }` blocks degrade the WHOLE diagram to the inert shell rather than
         // render a misleading partial — the same call parseFlowchart makes for its own unsupported
         // constructs, and for the same reason: the wrong part is indistinguishable from the right
@@ -3141,10 +3548,19 @@ public final class DslParser {
         LinkedHashMap<String, String> nodeLabels = new LinkedHashMap<>();
         Map<String, String> nodeShapes = new java.util.HashMap<>();
         Map<String, String> nodeColors = new java.util.HashMap<>();
+        Map<String, String> stateDescriptions = new java.util.HashMap<>();
         List<FlowEdge> edges = new ArrayList<>();
         for (int i = 1; i < lines.length; i++) {
             String line = lines[i].strip();
             if (line.isEmpty()) {
+                continue;
+            }
+            if (declareStateAlias(line, nodeLabels, nodeShapes, nodeColors, sink, i)) {
+                continue;
+            }
+            int colon = line.indexOf(':');
+            if (colon >= 0 && line.startsWith(":::", colon)) {
+                stateLoss(sink, i, line, "an unsupported inline state class was ignored", true);
                 continue;
             }
             // Split off the FIRST ` : ` tail. The colon FOLLOWS the destination, so scan arrows on the
@@ -3154,14 +3570,55 @@ public final class DslParser {
             String tail = peeled[1] == null ? null : cap(peeled[1]);
             List<Integer> arrows = topLevelArrows(edgesPart);
             if (arrows.isEmpty()) {
-                // Bare state declaration: `S`, `S : display name`, or `S #hex` (per-state colour). A
-                // bare `[*]` has no role → drop.
-                String[] pc = peelStateEndpoint(edgesPart);
-                String id = cap(pc[0]);
-                if (id.isEmpty() || id.equals(STATE_TOKEN)) {
+                String[] statement = splitKeyword(edgesPart);
+                if (isReservedDirectiveLine(splitKeyword(line))
+                    || (STATE_DIRECTIVES.contains(statement[0]) && !statement[1].isEmpty())) {
+                    stateLoss(sink, i, line, "an unsupported state directive was ignored", true);
                     continue;
                 }
-                registerState(nodeLabels, nodeShapes, nodeColors, id, tail, pc[1]);
+                // The explicit keyword introduces a description. The bare colon form
+                // is a legacy display-name declaration and keeps its anchor behavior.
+                String[] pc = peelStateEndpoint(edgesPart);
+                String rawId = pc[0];
+                String[] declaration = splitKeyword(rawId);
+                boolean explicit = declaration[0].equals(KW_STATE);
+                if (explicit) {
+                    rawId = declaration[1];
+                    if (!splitKeyword(rawId)[1].isEmpty() || rawId.equals(START_ID)
+                        || rawId.equals(END_ID)) {
+                        stateLoss(sink, i, line, "malformed state declaration", false);
+                        continue;
+                    }
+                }
+                if (!isStateEndpoint(rawId) || rawId.equals(STATE_TOKEN)) {
+                    stateLoss(sink, i, line, "a state declaration has no usable id", false);
+                    continue;
+                }
+                String id = cap(rawId);
+                registerState(nodeLabels, nodeShapes, nodeColors, id, explicit ? null : tail, pc[1]);
+                if (!nodeLabels.containsKey(id)) {
+                    stateLoss(sink, i, line, "state node limit exceeded", false);
+                    continue;
+                }
+                if (explicit && tail == null && colon >= 0) {
+                    stateLoss(sink, i, line, "a state description has no text", false);
+                } else if (tail != null && explicit) {
+                    String previous = stateDescriptions.putIfAbsent(id, tail);
+                    if (previous != null && !previous.equals(tail)) {
+                        stateLoss(sink, i, line, "conflicting state descriptions", false);
+                        continue;
+                    }
+                } else if (tail != null && !tail.equals(nodeLabels.get(id))) {
+                    stateLoss(sink, i, line, "conflicting display names for a state", false);
+                    continue;
+                }
+                if (pc[1] != null && !pc[1].equals(nodeColors.get(id))) {
+                    stateLoss(sink, i, line, "a conflicting state colour was ignored", false);
+                }
+                if (rawId.length() > MAX_LABEL_LEN || (peeled[1] != null
+                    && peeled[1].length() > MAX_LABEL_LEN)) {
+                    stateLoss(sink, i, line, "a state id, name or description was shortened", false);
+                }
                 continue;
             }
             // Tokenize the chain into endpoints separated by top-level `-->`, peel each endpoint's
@@ -3179,7 +3636,7 @@ public final class DslParser {
             boolean dropped = false;
             for (String ep : raw) {
                 String[] pc = peelStateEndpoint(ep);
-                if (pc[0].isEmpty()) {
+                if (!isStateEndpoint(pc[0])) {
                     dropped = true;
                     break;
                 }
@@ -3187,12 +3644,15 @@ public final class DslParser {
                 colors.add(pc[1]);
             }
             if (dropped) {
+                stateLoss(sink, i, line, "a state transition has an invalid endpoint", false);
                 continue;
             }
             // Wire one edge per hop. `[*]` resolves per ROLE: as a hop's SOURCE it is __start__, as its
             // TARGET it is __end__ (so the same token in `A --> [*] --> B` is END then START). A
             // pseudostate never takes a colour (its disc fill is fixed). The label rides the LAST hop.
             int lastHop = ids.size() - 2;
+            boolean skippedHop = false;
+            boolean ignoredColor = false;
             for (int k = 0; k < ids.size() - 1; k++) {
                 boolean fromStar = ids.get(k).equals(STATE_TOKEN);
                 boolean toStar = ids.get(k + 1).equals(STATE_TOKEN);
@@ -3200,19 +3660,79 @@ public final class DslParser {
                 String to = toStar ? END_ID : cap(ids.get(k + 1));
                 registerState(nodeLabels, nodeShapes, nodeColors, from, null, fromStar ? null : colors.get(k));
                 registerState(nodeLabels, nodeShapes, nodeColors, to, null, toStar ? null : colors.get(k + 1));
+                if (colors.get(k) != null) {
+                    ignoredColor |= fromStar || !colors.get(k).equals(nodeColors.get(from));
+                }
+                if (colors.get(k + 1) != null) {
+                    ignoredColor |= toStar || !colors.get(k + 1).equals(nodeColors.get(to));
+                }
                 String hopLabel = (k == lastHop) ? tail : null;
                 if (edges.size() < MAX_EDGES
                     && nodeLabels.containsKey(from) && nodeLabels.containsKey(to)) {
                     edges.add(new FlowEdge(from, to, hopLabel));
+                } else {
+                    skippedHop = true;
                 }
+            }
+            if (skippedHop) {
+                stateLoss(sink, i, line, "state node or transition limit exceeded", false);
+            } else if ((peeled[1] != null && peeled[1].length() > MAX_LABEL_LEN)
+                || ids.stream().anyMatch(id -> id.length() > MAX_LABEL_LEN)) {
+                stateLoss(sink, i, line, "a state id or transition label was shortened", false);
+            }
+            if (ignoredColor) {
+                stateLoss(sink, i, line, "a conflicting state or pseudostate colour was ignored", false);
             }
         }
         List<FlowNode> nodes = new ArrayList<>();
         for (Map.Entry<String, String> e : nodeLabels.entrySet()) {
-            nodes.add(new FlowNode(e.getKey(), e.getValue(),
-                nodeShapes.get(e.getKey()), nodeColors.get(e.getKey())));
+            String id = e.getKey();
+            nodes.add(new FlowNode(id, e.getValue(), nodeShapes.get(id), nodeColors.get(id),
+                null, null, null, null, stateDescriptions.get(id)));
         }
         return new StateDiagram(new Flowchart(nodes, edges, "TD", textColor, nodeColor));
+    }
+
+    /// A quoted alias changes only the display label. Transitions still address the id.
+    private static boolean declareStateAlias(String line, LinkedHashMap<String, String> labels,
+            Map<String, String> shapes, Map<String, String> colors, BodySink sink, int lineIndex) {
+        String[] declaration = splitKeyword(line);
+        if (!declaration[0].equals(KW_STATE) || !declaration[1].startsWith("\"")) {
+            return false;
+        }
+        Matcher alias = STATE_ALIAS.matcher(line);
+        if (!alias.matches() || alias.group(1).isBlank() || !isStateEndpoint(alias.group(2))
+            || alias.group(2).equals(STATE_TOKEN)
+            || alias.group(2).equals(START_ID) || alias.group(2).equals(END_ID)) {
+            stateLoss(sink, lineIndex, line, "malformed state alias", false);
+            return true;
+        }
+        String rawId = alias.group(2);
+        String rawLabel = alias.group(1);
+        String id = cap(rawId);
+        String label = cap(rawLabel);
+        registerState(labels, shapes, colors, id, label, null);
+        if (!labels.containsKey(id)) {
+            stateLoss(sink, lineIndex, line, "state node limit exceeded", false);
+        } else if (!label.equals(labels.get(id))) {
+            stateLoss(sink, lineIndex, line, "conflicting display name for a state alias", false);
+        } else if (rawId.length() > MAX_LABEL_LEN || rawLabel.length() > MAX_LABEL_LEN) {
+            stateLoss(sink, lineIndex, line, "a state alias id or label was shortened", false);
+        }
+        return true;
+    }
+
+    private static void stateLoss(BodySink sink, int line, String text, String reason,
+                                  boolean unsupported) {
+        if (sink != null) {
+            sink.drop(line, text, reason, unsupported);
+        }
+    }
+
+    private static boolean isStateEndpoint(String id) {
+        return id.equals(STATE_TOKEN) || (!id.isEmpty() && !hasUnparsedGraphSyntax(id)
+            && id.indexOf('[') < 0 && id.indexOf(']') < 0
+            && id.indexOf('{') < 0 && id.indexOf('}') < 0);
     }
 
     /// Peels an OPTIONAL trailing `#hex` colour off a state endpoint token, returning

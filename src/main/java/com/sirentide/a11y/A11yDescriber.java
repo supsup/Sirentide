@@ -742,6 +742,9 @@ public final class A11yDescriber {
                 }
                 FlowNode node = fc.nodes().get(i);
                 d.append(label(nodeLabel(labels, node.id(), node.label())));
+                if (node.description() != null) {
+                    d.append(" described as \"").append(label(node.description())).append('"');
+                }
                 // Semantic status role (plan fa3ccf16 wish A): the NON-COLOR a11y channel — a status
                 // node speaks its word ("HOSTROOT (danger)") so status is never conveyed by fill alone.
                 // null for every non-status node → the desc is byte-identical to before.
@@ -786,7 +789,7 @@ public final class A11yDescriber {
                 if (i > 0) {
                     d.append(", ");
                 }
-                d.append(label(s.actors().get(i)));
+                d.append(label(s.labelFor(s.actors().get(i))));
             }
             d.append(actorCount > shown ? ", …" : "");
         }
@@ -799,7 +802,7 @@ public final class A11yDescriber {
                     d.append("; ");
                 }
                 SeqMessage m = s.messages().get(i);
-                d.append(label(m.from())).append(" to ").append(label(m.to()));
+                d.append(label(s.labelFor(m.from()))).append(" to ").append(label(s.labelFor(m.to())));
                 if (m.label() != null && !m.label().isBlank()) {
                     d.append(": ").append(label(m.label()));
                 }
@@ -825,7 +828,7 @@ public final class A11yDescriber {
                     if (k > 0) {
                         d.append(", ");
                     }
-                    d.append(label(note.actors().get(k)));
+                    d.append(label(s.labelFor(note.actors().get(k))));
                 }
                 d.append(": ").append(label(note.text()));
             }
@@ -852,7 +855,8 @@ public final class A11yDescriber {
         // internal ids. A tiny relabel-and-delegate; geometry is untouched (this is desc-only).
         java.util.List<FlowNode> nodes = new java.util.ArrayList<>();
         for (FlowNode n : g.nodes()) {
-            nodes.add(new FlowNode(n.id(), pseudo(n.id(), n.label()), n.shape(), n.color()));
+            nodes.add(new FlowNode(n.id(), pseudo(n.id(), n.label()), n.shape(), n.color(),
+                null, null, null, null, n.description()));
         }
         Flowchart relabeled = new Flowchart(nodes, g.edges(), g.direction(), g.textColor(), g.nodeColor());
         A11y base = flowchart(relabeled, "State diagram");

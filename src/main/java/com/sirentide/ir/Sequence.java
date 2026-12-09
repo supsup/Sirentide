@@ -1,6 +1,7 @@
 package com.sirentide.ir;
 
 import java.util.List;
+import java.util.Map;
 
 /// A sequence diagram: actors across the top, each with a vertical lifeline, and time-ordered
 /// {@link SeqMessage}s flowing between them (docs/DESIGN.md §M1 — the founding go/no-go
@@ -9,7 +10,8 @@ import java.util.List;
 /// solve). FOLLOW-UP (M2): activation bars, alt/loop/par frames, bottom actor boxes.
 ///
 /// `actors` are in first-seen declaration order (both endpoints of every message register). `messages`
-/// are in declaration order (top→down). `textColor` fills typeset math MESSAGE labels (they sit on
+/// are in declaration order (top→down). `actorLabels` holds display names from participant
+/// declarations. Messages, notes, and lifecycles keep referring to the stable actor ids. `textColor` fills typeset math MESSAGE labels (they sit on
 /// the page background) and a plain message label with no readable outline — defaults to
 /// `currentColor` so they inherit the host page's text colour (legible on light AND dark). A
 /// plain-text message label does NOT use it: it sits on its own backing plate in fixed dark ink
@@ -40,7 +42,8 @@ import java.util.List;
 /// rejects before producing geometry. The parser never retains later notes past that marker.
 public record Sequence(List<String> actors, List<SeqMessage> messages, String textColor,
                        String nodeColor, boolean bodyHadContent, List<SeqBlock> blocks,
-                       List<SeqNote> notes, List<SeqLifecycle> lifecycles)
+                       List<SeqNote> notes, List<SeqLifecycle> lifecycles,
+                       Map<String, String> actorLabels)
     implements Diagram {
 
     /// Shared parser/direct-layout bound for author-visible note bands. Counts through this value are
@@ -56,9 +59,22 @@ public record Sequence(List<String> actors, List<SeqMessage> messages, String te
         blocks = List.copyOf(blocks);
         notes = List.copyOf(notes);
         lifecycles = List.copyOf(lifecycles);
+        actorLabels = Map.copyOf(actorLabels);
         if (textColor == null) {
             textColor = "currentColor";
         }
+    }
+
+    /// Name shown for an actor. Routing continues to use its id.
+    public String labelFor(String actor) {
+        return actorLabels.getOrDefault(actor, actor);
+    }
+
+    public Sequence(List<String> actors, List<SeqMessage> messages, String textColor,
+                    String nodeColor, boolean bodyHadContent, List<SeqBlock> blocks,
+                    List<SeqNote> notes, List<SeqLifecycle> lifecycles) {
+        this(actors, messages, textColor, nodeColor, bodyHadContent, blocks, notes, lifecycles,
+            Map.of());
     }
 
     /// No notes / lifecycle events (empty lists) — keeps a caller supplying just up to `blocks`

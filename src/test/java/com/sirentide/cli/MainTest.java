@@ -307,6 +307,69 @@ class MainTest {
     }
 
     @Test
+    void strictGatesGraphLossesForRawAndMarkdownAndKeepsCleanDiagramSupport() throws IOException {
+        record Fixture(String source, String caveat) {}
+        for (Fixture fixture : List.of(
+            new Fixture("sequence\nA -> B: start\nopt optional\nB --> A: answer\nend\n",
+                "unsupported sequence frame opt"),
+            new Fixture("state\nA --> B: " + "width limit ".repeat(20) + "\n",
+                "shortened layout labels: edge or transition label"),
+            new Fixture("state\n[*] --> A\nA --> B\ndirection LR\n", "direction LR"),
+            new Fixture("state\nA --> B\naccTitle: Diagram title\n", "accTitle: Diagram title"),
+            new Fixture("flowchart TD\nC --> D\nA --o B\n", "A --o B"),
+            new Fixture("flowchart TD\nC --> D\nA-- text -->B\n", "A-- text -->B"),
+            new Fixture("sequence\nA ->>+B: hi\nB -->>-A: ok\n", ""),
+            new Fixture("sequence\nA ->>-B: hi\n", "activation disagrees with implicit bars"),
+            new Fixture("state\nA --> B\nstate A : waits here\nstate \"Ready\" as B\n", ""),
+            new Fixture("sequence\ncreate actor D as Donald\nA ->> D: spawn\n", ""),
+            new Fixture("sequence\nparticipant A as Alice\nA -> B: request\nNote over A,B: ready\n", "")
+        )) {
+            boolean clean = fixture.caveat().isEmpty();
+            Path md = writeMd("graph-loss.md", "```sirentide\n" + fixture.source() + "```\n");
+            for (boolean markdown : List.of(false, true)) {
+                Path output = tmp.resolve("graph-loss.svg");
+                Files.deleteIfExists(output);
+                Captured result = markdown
+                    ? run("render", md.toString(), "-o", output.toString(), "--strict")
+                    : runWithStdin(fixture.source(), "render", "-", "-o", output.toString(), "--strict");
+                assertEquals(clean ? 0 : 1, result.exitCode, result.err);
+                assertTrue(Files.exists(output), "a successful bake still writes its SVG");
+                if (clean) {
+                    assertEquals("", result.err);
+                } else {
+                    assertTrue(result.err.contains(fixture.caveat()), result.err);
+                }
+            }
+        }
+    }
+
+    @Test
+    void strictNamesEachShortenedLayoutSurface() throws IOException {
+        record Fixture(String template, String longLabel, String surface) {}
+        for (Fixture fixture : List.of(
+            new Fixture("sequence\nparticipant A as %s\nA ->> B: hi\n",
+                "W".repeat(60), "sequence participant label"),
+            new Fixture("sequence\nA ->> B: %s\n",
+                "W".repeat(300), "sequence message label"),
+            new Fixture("sequence\nloop %s\nA ->> B: hi\nend\n",
+                "W".repeat(200), "sequence frame label"),
+            new Fixture("flowchart TD\nsubgraph s [%s]\nA --> B\nend\n",
+                "W".repeat(100), "subgraph title")
+        )) {
+            Path output = tmp.resolve("shortening.svg");
+            Captured control = runWithStdin(fixture.template().formatted("Short"),
+                "render", "-", "-o", output.toString(), "--strict");
+            assertEquals(0, control.exitCode, control.err);
+            assertEquals("", control.err);
+            Captured shortened = runWithStdin(fixture.template().formatted(fixture.longLabel()),
+                "render", "-", "-o", output.toString(), "--strict");
+            assertEquals(1, shortened.exitCode, fixture.surface());
+            assertTrue(shortened.err.contains("shortened layout labels: " + fixture.surface()),
+                shortened.err);
+        }
+    }
+
+    @Test
     void strictDoesNotManufactureAFailureOnACleanRender() throws IOException {
         // THE CONTROL Fixpoint required with the flag, and the reason is the same one that makes
         // the silence control load-bearing: a gate that fires on every render is not a gate.

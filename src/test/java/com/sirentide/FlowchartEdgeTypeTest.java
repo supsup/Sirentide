@@ -10,6 +10,7 @@ import com.sirentide.ir.EdgeStyle;
 import com.sirentide.ir.FlowEdge;
 import com.sirentide.ir.Flowchart;
 import com.sirentide.parse.DslParser;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /// Flowchart EDGE VARIANTS (plan flowchart-edge-types): the mermaid edge-operator vocabulary beyond
@@ -153,12 +154,28 @@ class FlowchartEdgeTypeTest {
 
     @Test
     void garbledOperatorMintsNoEdge() {
-        // A bare `-.` (no closing dash) is not a valid operator: the line has NO top-level edge, so it
-        // degrades to a lone-node declaration and mints NO edge — never throws (DESIGN §6).
+        // A bare `-.` is not a valid operator; it must not register a node or an edge.
         Flowchart fc = parse("flowchart\nA -. B\nC --> D\n");
         assertEquals(1, fc.edges().size(), "only the well-formed C->D edge; the `-.` line minted none");
+        assertEquals(List.of("C", "D"), fc.nodes().stream().map(node -> node.id()).toList());
         assertEquals("C", fc.edges().get(0).from());
         assertEquals("D", fc.edges().get(0).to());
+    }
+
+    @Test
+    void unsupportedEdgeAndStatementSyntaxCannotMintLiteralIds() {
+        String control = "flowchart TD\nC[an --o label; with ::: text and .->] --> D\n"
+            + "Two Words Bare\nA--B\nA-- standalone\nD --> A-- destination\n"
+            + "A--B -->|literal -- text .->| D\n";
+        assertEquals(0, DslParser.flowchartBodyCensus(control).droppedTotal());
+        for (String unsupported : List.of("A --o B", "A --x B", "A--oB", "A --ochild", "A o--o B",
+                "A -- text --> B", "A-- text -->B", "A== text ==>B", "A-. text .->B",
+                "A --> B-- text -->C", "A -->|accepted| B-- text -->C",
+                "A --> B;", "A:::foo --> C", "A:::foo[caption] --> C")) {
+            String source = control + unsupported + "\n";
+            assertEquals(parse(control), parse(source), unsupported);
+            assertEquals(1, DslParser.flowchartBodyCensus(source).droppedTotal(), unsupported);
+        }
     }
 
     @Test

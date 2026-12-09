@@ -26,8 +26,15 @@ package com.sirentide.ir;
 /// describer speaks ("HOSTROOT (danger)") so status is NEVER color-only. It is tied to the class NAME,
 /// not the resolved fill — an author who overrides a `status-*` classDef's fill still gets the spoken
 /// word. `null` for every unclassed / non-status node → the desc is byte-identical to before.
+/// A state may carry a plain-text description on separate rows below its label.
 public record FlowNode(String id, String label, String shape, String color,
-                       String stroke, Double strokeWidth, String textColor, String status) {
+                       String stroke, Double strokeWidth, String textColor, String status,
+                       String description) {
+
+    public FlowNode(String id, String label, String shape, String color,
+                    String stroke, Double strokeWidth, String textColor, String status) {
+        this(id, label, shape, color, stroke, strokeWidth, textColor, status, null);
+    }
 
     /// Presentation-only construction (no semantic status) — keeps every classDef-styling caller
     /// (and the parser's node-styling path before status roles) byte-for-byte unchanged.
