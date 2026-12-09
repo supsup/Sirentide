@@ -22,7 +22,7 @@ This one is the **producer→consumer allow-list for the rendered SVG itself**: 
 ```
 
 - **Producer** (Fixpoint's `sirentide` renderer / CLI) emits **only** the elements + attributes below.
-- **Consumer** (the Stafficy sanitizer) preserves exactly this set and **strips everything else**.
+- **Consumer** (the Stafficy sanitizer) preserves every valid Sirentide output. Its general safe-SVG policy also permits additional inert content beyond this set (for example `<circle>` and `<polygon>`, see "Not admitted" below, and `<text>`/`<tspan>`, see the note after it), so the sanitizer is not the boundary of what Sirentide may emit: `SirentideContract` is.
 - A **left-containment test** on the renderer side scans every emitted SVG and **fails the build** if anything outside this alphabet appears — same mechanism as LatteX's S8 containment test. A mirror e2e test on the Stafficy side asserts a Sirentide SVG survives sanitize byte-for-byte.
 
 The enforced contract is **shared constants**, `SirentideContract` (`ALLOWED_ELEMENTS` / `ALLOWED_ATTRS`), not free-form strings duplicated per side. This document mirrors those constants by hand: no test reads this file, and nothing compares its tables with the constants, so the constants win wherever the two disagree. Widening the contract is an explicit, reviewed, per-milestone change to the constants, this doc and both tests together.
@@ -85,14 +85,14 @@ The alphabet starts minimal and grows only as a milestone needs it. **The curren
 
 ### M1 — allowed elements
 `svg`, `g`, `path`, `rect`, `line`, `title`, `desc`. This is `SirentideContract.ALLOWED_ELEMENTS` exactly; `g`, `title` and `desc` joined in the widenings recorded in the ledger below.
-(Optional, tolerated but not emitted — see note: `text`, `tspan`.)
+(Not producer elements: the **Stafficy sanitizer** also tolerates `text` and `tspan`, for hand-authored doc SVGs. Sirentide does not emit them and `SirentideContract` does not admit them; see the note below.)
 
 ### M1 — allowed attributes (value-constrained)
 | Group | Attributes | Constraint |
 | --- | --- | --- |
 | geometry | `d`, `x`, `y`, `x1`,`y1`,`x2`,`y2`, `width`, `height`, `viewBox`, `transform` | `d`: path data; `viewBox`: four numbers; `transform`: the numeric `TRANSFORM` grammar; every other one a finite number (`isFiniteNumber`). No `url()`, no expressions |
 | presentation | `fill`, `stroke`, `stroke-width` | `fill` and `stroke`: the `COLOR` grammar, `#rrggbb` \| `#rgb` \| `currentColor` \| `none`; `stroke-width`: a finite number |
-| semantic anchors | `data-sirentide-role`, `data-sirentide-id`, `data-sirentide-seq` (on `<g>` only) | role: a value of the closed `SirentideRole` enum; id: `[A-Za-z0-9_-]{1,32}` (`ANCHOR_ID`); seq: `[0-9]{1,9}` (`ANCHOR_SEQ`). No `class` attribute is admitted on any element |
+| semantic anchors | `data-sirentide-role`, `data-sirentide-id`, `data-sirentide-seq` (on `<g>` only) | role: a value of the closed `SirentideRole` enum; id: `[A-Za-z0-9_-]{1,32}` (`ANCHOR_ID`); seq: `[0-9]{1,9}` (`ANCHOR_SEQ`, the in-process grammar; the emitted `/docs` wire bound is `[0-9]{1,4}`, saturated by the emitter, see `sirentide-container-contract.md`). No `class` attribute is admitted on any element |
 | a11y | `role` (on the root `<svg>`, the fixed value `img`); `<title>`, `<desc>` children | text only. `aria-label` and `aria-hidden` are not in `ALLOWED_ATTRS` and are not admitted |
 | namespace | `xmlns` (root `<svg>` only) | exactly `http://www.w3.org/2000/svg` — required for a standalone SVG document; same as LatteX's emitter-output-contract (was an omission from this table; the `ContainmentTest` keys on `SirentideContract.ALLOWED_ATTRS`, not on this table — Fixpoint sirentide seq 7) |
 
