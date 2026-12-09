@@ -13,7 +13,7 @@ Two contracts govern Sirentide on a docs page (mirroring the LatteX pair):
    sirentide-container-contract → the WRAPPER + inner data-sirentide-* anchors (styling/effects)
 ```
 
-This one is the **producer→consumer allow-list for the rendered SVG itself**: exactly which SVG elements and attributes Sirentide's renderer may emit, and which the Stafficy `MarkdownHtmlSanitizer` must preserve. It is the diagram analogue of LatteX's emitter-output-contract — but **larger** (diagrams need `stroke`/`line`/`polygon`; LatteX's alphabet is fill-only glyphs), so the discipline matters *more*, not less.
+This one is the **producer→consumer allow-list for the rendered SVG itself**: exactly which SVG elements and attributes Sirentide's renderer may emit, and which the Stafficy `MarkdownHtmlSanitizer` must preserve. It is the diagram analogue of LatteX's emitter-output-contract — but **larger** (diagrams need `stroke`/`line`; LatteX's alphabet is fill-only glyphs), so the discipline matters *more*, not less.
 
 ## The invariant (two-way, build-failing)
 
@@ -48,7 +48,7 @@ All **twenty-three shipped diagram types** (`pie`, `xychart`, `timeline`, `gantt
 | `line` | `x1`, `y1`, `x2`, `y2`, `stroke`, `stroke-width` — axes, lifelines, edges (per-edge colour/width via `linkStyle`) |
 | `title`, `desc` | text-only children of the root `<svg>` (no attributes) — the baked `role="img"` + `<title>` + `<desc>` a11y triple |
 
-The emitter now emits `<g>` (math fragments + the closed `data-sirentide-role`/`-id`/`-seq` anchor set) and `<title>`/`<desc>` alongside the original `svg`/`path`/`rect`/`line` surface. **Still not emitted:** `<circle>`/`<ellipse>`/`<polyline>`/`<polygon>`, `<marker>`/`<defs>`, `stroke-dasharray`, `class`, and the still-gated `data-sirentide-fx` effect anchor. The wider allow-list below is deliberate **contract headroom** (producer ⊆ contract ⊆ sanitizer): the sanitizer preserves it, and the emitter narrows into it — new elements/attributes become *emitted* only when a milestone wires them (per the growth ledger) and `SirentideContract` widens to match.
+The emitter now emits `<g>` (math fragments + the closed `data-sirentide-role`/`-id`/`-seq` anchor set) and `<title>`/`<desc>` alongside the original `svg`/`path`/`rect`/`line` surface. **Still not emitted:** `<circle>`/`<ellipse>`/`<polyline>`/`<polygon>`, `<marker>`/`<defs>`, `stroke-dasharray`, `class`, and the still-gated `data-sirentide-fx` effect anchor. The allow-list below is exactly `SirentideContract` as it stands, which is what the containment test enforces. The Stafficy sanitizer would also preserve more (for example `<circle>`, `<ellipse>`, `<polyline>`, `<polygon>`, see "Not admitted" below): that is headroom on the sanitizer side only (producer ⊆ contract ⊆ sanitizer). The contract does not admit any of it, and an element or attribute becomes legal for the emitter only when a milestone wires it and `SirentideContract` widens in a reviewed change (per the growth ledger).
 
 ### Emitted behaviours the table does not show
 
@@ -84,20 +84,24 @@ smaller type is the play-through path.
 The alphabet starts minimal and grows only as a milestone needs it. **The current emitter (all twenty-three diagram types) needs NO `<marker>`/`<defs>`** — arrowheads are emitted as inline `<path>` triangles (pure-path discipline, tiny containment surface). Activation frames already ship on the current path/line surface; `<marker>`/`<defs>` are the genuinely-deferred part, added at a later milestone (denser `sequence` heads / effect markers) as a reviewed widening, value-constrained to same-document `#id` refs Sirentide itself emitted.
 
 ### M1 — allowed elements
-`svg`, `g`, `path`, `rect`, `line`, `polyline`, `polygon`, `circle`, `ellipse`.
+`svg`, `g`, `path`, `rect`, `line`, `title`, `desc`. This is `SirentideContract.ALLOWED_ELEMENTS` exactly; `g`, `title` and `desc` joined in the widenings recorded in the ledger below.
 (Optional, tolerated but not emitted — see note: `text`, `tspan`.)
 
 ### M1 — allowed attributes (value-constrained)
 | Group | Attributes | Constraint |
 | --- | --- | --- |
-| geometry | `d`, `x`, `y`, `x1`,`y1`,`x2`,`y2`, `cx`,`cy`, `r`,`rx`,`ry`, `points`, `width`, `height`, `viewBox`, `transform`, `preserveAspectRatio` | numeric / path-data / transform-list only — no `url()`, no expressions |
-| presentation | `fill`, `stroke`, `stroke-width`, `stroke-dasharray`, `stroke-linecap`, `stroke-linejoin`, `opacity`, `fill-opacity`, `stroke-opacity` | `currentColor` \| `#hex` \| `none` \| numeric; `stroke-dasharray` = numeric list only |
-| identity | `class` | a fixed `sirentide-*` set ONLY (no free-form) — see the container contract |
+| geometry | `d`, `x`, `y`, `x1`,`y1`,`x2`,`y2`, `width`, `height`, `viewBox`, `transform` | `d`: path data; `viewBox`: four numbers; `transform`: the numeric `TRANSFORM` grammar; every other one a finite number (`isFiniteNumber`). No `url()`, no expressions |
+| presentation | `fill`, `stroke`, `stroke-width` | `fill` and `stroke`: the `COLOR` grammar, `#rrggbb` \| `#rgb` \| `currentColor` \| `none`; `stroke-width`: a finite number |
+| semantic anchors | `data-sirentide-role`, `data-sirentide-id`, `data-sirentide-seq` (on `<g>` only) | role: a value of the closed `SirentideRole` enum; id: `[A-Za-z0-9_-]{1,32}` (`ANCHOR_ID`); seq: `[0-9]{1,9}` (`ANCHOR_SEQ`). No `class` attribute is admitted on any element |
 | a11y | `role` (on the root `<svg>`, the fixed value `img`); `<title>`, `<desc>` children | text only. `aria-label` and `aria-hidden` are not in `ALLOWED_ATTRS` and are not admitted |
 | namespace | `xmlns` (root `<svg>` only) | exactly `http://www.w3.org/2000/svg` — required for a standalone SVG document; same as LatteX's emitter-output-contract (was an omission from this table; the `ContainmentTest` keys on `SirentideContract.ALLOWED_ATTRS`, not on this table — Fixpoint sirentide seq 7) |
 
+Per element, `SirentideContract.ALLOWED_ATTRS` admits: on `svg`, `xmlns`, `viewBox`, `width`, `height` and `role`; on `path`, `d`, `fill`, `transform`, `stroke` and `stroke-width`; on `rect`, `x`, `y`, `width`, `height`, `fill`, `stroke` and `stroke-width`; on `line`, `x1`, `y1`, `x2`, `y2`, `stroke` and `stroke-width`; on `g`, `transform`, `fill` and the three `data-sirentide-*` anchors; on `title` and `desc`, nothing.
+
+**Not admitted** (an earlier version of this page listed them as allowed; the contract never admitted them): the elements `<polyline>`, `<polygon>`, `<circle>`, `<ellipse>`, and the attributes `cx`, `cy`, `r`, `rx`, `ry`, `points`, `preserveAspectRatio`, `stroke-dasharray`, `stroke-linecap`, `stroke-linejoin`, `opacity`, `fill-opacity`, `stroke-opacity` and `class`. The containment test fails a bake that emits any of them. Admitting one is a reviewed widening.
+
 ### Banned everywhere (build-failing)
-`<script>`, `<style>`, `<foreignObject>`, `<use>`, `<image>`, `<a>`; any `on*` handler; any `href`/`xlink:href`; any `style` attribute; any `url(...)` that is not a same-document `#localId`; any element or attribute not listed above.
+`<script>`, `<style>`, `<foreignObject>`, `<use>`, `<image>`, `<a>`; any `on*` handler; any `href`/`xlink:href`; any `style` attribute; any `url(...)` (no value grammar in the contract admits one); any element or attribute not listed above.
 
 ### text = paths (the producer/consumer decoupling)
 The Stafficy sanitizer *tolerates* `<text>`/`<tspan>` (hand-authored doc SVGs use them), so they appear as "optional, tolerated." But Sirentide's **emitter must not emit them** — it emits measured paths. Producer ⊆ contract ⊆ sanitizer: the emitter's real output is *tighter* than what the sanitizer permits, deliberately.
