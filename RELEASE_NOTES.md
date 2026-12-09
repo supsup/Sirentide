@@ -12,12 +12,13 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
   Explicit `state Open : waits for a reply` puts the description below the name inside the
   same box. `state "Ready" as Open` sets the display name while transitions keep using
   `Open`. The bare `Open : display name` spelling still sets the label directly.
-  In sequence diagrams, `participant A as Alice` gives `A` a visible name, and both
-  `Note` and `note` add annotations. Box labels wrap across additional rows, including
-  a long word that cannot fit on one row. The diagnostics report discarded flowchart, sequence
+  In sequence diagrams, `participant A as Alice` and `create participant A as Alice` give
+  `A` a visible name, and both `Note` and `note` add annotations. Box labels wrap across additional
+  rows, including a long word that cannot fit on one row. The diagnostics report discarded flowchart, sequence
   and state input, and labels shortened to fit their rendered surfaces. `render --strict`
-  returns 1 for those caveats. An unsupported sequence frame keeps its own closing marker
-  and reports the line where it was opened.
+  returns 1 for those caveats, including unsupported state directives and flowchart edge syntax.
+  Sequence activation sigils that agree with the rendered implicit bars pass strict rendering.
+  An unsupported sequence frame keeps its own closing marker and reports the line where it was opened.
 
 ## **0.6.0** — IN PROGRESS
 

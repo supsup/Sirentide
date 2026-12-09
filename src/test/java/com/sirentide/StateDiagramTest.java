@@ -82,6 +82,21 @@ class StateDiagramTest {
     // -- parse ----------------------------------------------------------------
 
     @Test
+    void unsupportedStateStatementsDoNotBecomeStates() {
+        String control = "state\n[*] --> A\nA --> B\ndirection --> show\n"
+            + "state A : direction LR; ::: still a description\n";
+        StateDiagram expected = (StateDiagram) DslParser.parse(control);
+        assertEquals(0, DslParser.graphStatementLosses(control).total());
+        for (String unsupported : List.of("direction LR", "note right of A : x",
+                "hide empty description", "classDef bad fill:#f00", "class A bad", "--", "A:::bad",
+                "A:::bad --> B", "A --> B;")) {
+            String source = control + unsupported + "\n";
+            assertEquals(expected, DslParser.parse(source), unsupported);
+            assertEquals(1, DslParser.graphStatementLosses(source).total(), unsupported);
+        }
+    }
+
+    @Test
     void parsesStatesTransitionsAndPseudostates() {
         StateDiagram sd = parse(LIFECYCLE);
         // Nodes in first-seen order: __start__ (from the first [*] source), Idle, Running, __end__.

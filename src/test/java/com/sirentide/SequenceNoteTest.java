@@ -117,6 +117,26 @@ class SequenceNoteTest {
     }
 
     @Test
+    void createAliasKeepsOneActorIdForMessagesAndLifecycle() {
+        String source = "sequence\nA ->> B : hi\ncreate participant C as \"Carol ->> on call: East\"\n"
+            + "A ->> C : spawn\ndestroy participant C\n";
+        Sequence s = parse(source);
+        assertEquals(List.of("A", "B", "C"), s.actors());
+        assertEquals("Carol ->> on call: East", s.labelFor("C"));
+        assertEquals(List.of(new SeqLifecycle("C", true, 1), new SeqLifecycle("C", false, 2)),
+            s.lifecycles());
+        assertEquals("C", s.messages().get(1).to());
+        assertEquals(0, DslParser.graphStatementLosses(source).total());
+    }
+
+    @Test
+    void aMalformedCreateAliasDoesNotRegisterAParticipant() {
+        String source = "sequence\nA ->> B : hi\ncreate participant C as\n";
+        assertEquals(List.of("A", "B"), parse(source).actors());
+        assertEquals(1, DslParser.graphStatementLosses(source).total());
+    }
+
+    @Test
     void destroyRecordsALifecycleForAKnownActor() {
         Sequence s = parse("sequence\nA ->> B : hi\ndestroy B\n");
         assertEquals(1, s.lifecycles().size());

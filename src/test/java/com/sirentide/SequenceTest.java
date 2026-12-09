@@ -477,9 +477,8 @@ class SequenceTest {
     void activationSigilAfterArrowIsConsumedNeverAWrongActor() {
         // REGRESSION (playground silent-mint finding, plan 66572bcd slice 1): mermaid activation
         // syntax `A ->>+ B` swallowed the `+` into the actor name and minted a WRONG actor
-        // literally named "+ B". Activation bars stay unsupported (a dropped decoration, like an
-        // `opt` frame) — but the sigil is activation SYNTAX, so the actors and the message must
-        // parse clean. Actor names beginning with `+`/`-` are reserved as a consequence.
+        // literally named "+ B". Here the sigils agree with the implicit bars, so they preserve the
+        // actors, the messages and the emitted SVG.
         Sequence s = parse("sequence\nFixpoint ->>+ Metastore : recall query\n"
             + "Metastore -->>- Fixpoint : hits\n");
         assertEquals(List.of("Fixpoint", "Metastore"), s.actors(),
@@ -492,9 +491,22 @@ class SequenceTest {
         assertEquals(List.of("A", "B"), tight.actors(), "tight sigil form");
         assertEquals("B", tight.messages().get(0).to());
         assertEquals("A", tight.messages().get(1).to());
-        var loss = DslParser.graphStatementLosses("sequence\nA ->>+B : q\nB -->>-A : r\n");
-        assertEquals(2, loss.total());
-        assertTrue(loss.sample().stream().allMatch(issue -> issue.reason().contains("activation")));
+        String explicit = "sequence\nA ->>+B : q\nB -->>-A : r\n";
+        String implicit = "sequence\nA ->> B : q\nB -->> A : r\n";
+        assertEquals(0, DslParser.graphStatementLosses(explicit).total());
+        assertEquals(Sirentide.render(implicit), Sirentide.render(explicit));
+    }
+
+    @Test
+    void disagreeingActivationOperationsReportOnlyTheAffectedMessages() {
+        String source = "sequence\nA ->>-B : call cannot close\n"
+            + "B -->>-A : closes B\nB -->>-A : no open call\nB -->>+A : reply cannot open\n";
+        var loss = DslParser.graphStatementLosses(source);
+        assertEquals(3, loss.total());
+        assertTrue(loss.sample().stream().allMatch(issue ->
+            issue.reason().equals("explicit sequence activation disagrees with implicit bars")));
+        assertEquals(List.of(2, 4, 5), loss.sample().stream()
+            .map(DslParser.DroppedStatement::line).toList());
     }
 
     @Test

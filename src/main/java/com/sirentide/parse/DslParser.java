@@ -2535,6 +2535,15 @@ public final class DslParser {
         }
     }
 
+    // Bare graph ids may contain spaces and hyphens. Reserve statement punctuation and the
+    // distinguishable shapes of unsupported edge operators without mistaking A--B for an edge.
+    private static final Pattern UNPARSED_EDGE = Pattern.compile(
+        "(?<!\\S)(?:--[ox]|[ox]--|(?:--|-\\.|==)(?!\\S))|--[ox](?=\\s|[A-Z]|$)");
+
+    private static boolean hasUnparsedGraphSyntax(String id) {
+        return id.indexOf(';') >= 0 || id.contains(":::") || UNPARSED_EDGE.matcher(id).find();
+    }
+
     private static Endpoint parseEndpoint(String tok) {
         tok = tok.strip();
         if (tok.isEmpty()) {
@@ -2559,7 +2568,7 @@ public final class DslParser {
         if (open < 0) {
             // Bare id: no delimiter. A trailing `#hex` on a bare id is ambiguous (a colour, or part of
             // a multi-word id?) → DROP rather than guess. Any other bare token stays a plain id.
-            if (trailingHex(tok) != null) {
+            if (trailingHex(tok) != null || hasUnparsedGraphSyntax(tok)) {
                 return null;
             }
             return new Endpoint(tok, null, null, null);   // bare id, default colour
@@ -2610,7 +2619,7 @@ public final class DslParser {
         }
         int openLen = closeStr.length();   // the opener is the same length as its closer (1 or 2)
         String id = tok.substring(0, open).strip();
-        if (id.isEmpty()) {
+        if (id.isEmpty() || hasUnparsedGraphSyntax(id)) {
             return null;
         }
         int close = shapeCloser(tok, open + openLen, closeStr);
@@ -2805,6 +2814,7 @@ public final class DslParser {
         List<SeqNote> notes = new ArrayList<>();
         List<SeqLifecycle> lifecycles = new ArrayList<>();
         Set<LifecycleKind> observedLifecycles = sink == null ? null : new LinkedHashSet<>();
+        Map<String, Integer> openActivations = sink == null ? null : new java.util.HashMap<>();
         SequenceFrames frames = new SequenceFrames();
         boolean bodyHadContent = false;
         for (int i = 1; i < lines.length; i++) {
@@ -2821,12 +2831,12 @@ public final class DslParser {
             String[] peeled = peelLabel(line);
             String head = peeled[0];
             SeqArrow arrow = scanSeqArrow(head);
-            if (arrow == null) {
-                if (frames.consume(line, messages.size(), blocks, sink, i)) {
+            if (arrow == null || hasCreateAlias(line)) {
+                if (arrow == null && frames.consume(line, messages.size(), blocks, sink, i)) {
                     continue;
                 }
                 SeqDirectiveResult directive = handleNoteOrLifecycle(
-                    line, actors, notes, lifecycles, messages.size(), observedLifecycles, sink, i);
+                    line, actors, actorLabels, notes, lifecycles, messages.size(), observedLifecycles, sink, i);
                 if (directive == SeqDirectiveResult.NOTE_CAP_EXCEEDED) {
                     // Keep only the first excess note as the existing typed layout cap marker.
                     return new Sequence(new ArrayList<>(actors), messages, textColor, nodeColor,
@@ -2842,8 +2852,8 @@ public final class DslParser {
             String toRaw = head.substring(arrow.pos() + arrow.len()).strip();
             // A single Mermaid activation sigil is syntax, not part of an actor's id. Layout
             // derives its existing implicit activation bars from the messages.
-            boolean explicitActivation = !toRaw.isEmpty() && (toRaw.charAt(0) == '+' || toRaw.charAt(0) == '-');
-            if (explicitActivation) {
+            char activation = toRaw.isEmpty() ? 0 : toRaw.charAt(0);
+            if (activation == '+' || activation == '-') {
                 toRaw = toRaw.substring(1).strip();
                 if (toRaw.isEmpty() || toRaw.charAt(0) == '+' || toRaw.charAt(0) == '-') {
                     sequenceLoss(sink, i, line, "malformed sequence activation target", false);
@@ -2867,8 +2877,23 @@ public final class DslParser {
                 || (label != null && label.length() > MAX_LABEL_LEN)) {
                 sequenceLoss(sink, i, line, "a sequence actor id or message label was shortened", false);
             }
-            if (explicitActivation) {
-                sequenceLoss(sink, i, line, "explicit sequence activation was ignored", true);
+            if (openActivations != null) {
+                // Mirrors SequenceLayout: calls open the callee, replies close the sender's last
+                // open bar. A matching sigil has no author-visible effect to report as lost.
+                if (arrow.reply()) {
+                    int open = openActivations.getOrDefault(from, 0);
+                    if (activation == '+' || (activation == '-' && open == 0)) {
+                        sequenceLoss(sink, i, line, "explicit sequence activation disagrees with implicit bars", true);
+                    }
+                    if (open > 0) {
+                        openActivations.put(from, open - 1);
+                    }
+                } else {
+                    if (activation == '-') {
+                        sequenceLoss(sink, i, line, "explicit sequence activation disagrees with implicit bars", true);
+                    }
+                    openActivations.merge(to, 1, Integer::sum);
+                }
             }
             messages.add(new SeqMessage(from, to, label == null ? null : cap(label), arrow.reply()));
         }
@@ -2908,11 +2933,19 @@ public final class DslParser {
             // a quoted or unquoted alias after 'as' may contain an arrow as literal text.
             return false;
         }
+        if (registerSequenceParticipant(id, aliasClause, actors, actorLabels, sink, lineIndex, line) == null) {
+            sequenceLoss(sink, lineIndex, line, "malformed participant declaration", false);
+        }
+        return true;
+    }
+
+    private static String registerSequenceParticipant(String id, String aliasClause,
+            LinkedHashSet<String> actors, Map<String, String> actorLabels, BodySink sink,
+            int lineIndex, String line) {
         String label = participantLabel(aliasClause);
         if (id.isEmpty() || id.indexOf(':') >= 0 || id.startsWith("+") || id.startsWith("-")
             || label == null) {
-            sequenceLoss(sink, lineIndex, line, "malformed participant declaration", false);
-            return true;
+            return null;
         }
         String actor = cap(id);
         registerActor(actors, actor);
@@ -2929,7 +2962,7 @@ public final class DslParser {
         } else if (id.length() > MAX_LABEL_LEN) {
             sequenceLoss(sink, lineIndex, line, "a participant id was shortened", false);
         }
-        return true;
+        return actor;
     }
 
     /// Empty means a bare declaration; null means its optional `as` clause was malformed.
@@ -2949,7 +2982,7 @@ public final class DslParser {
         return label.isBlank() ? null : label;
     }
 
-    /// Handles a note / create / destroy directive line (already known to be arrowless). Returns
+    /// Handles a note / create / destroy directive line (arrowless, or a create alias). Returns
     /// CONSUMED when the first token was one of those keywords (added an event or swallowed an inert
     /// malformed directive), NOT_DIRECTIVE when the caller should fall through to message parsing,
     /// or NOTE_CAP_EXCEEDED for the first valid note past the explicit bound. `atMsg` is
@@ -2964,9 +2997,19 @@ public final class DslParser {
 
     private record LifecycleKind(String actor, boolean create) {}
 
+    private static boolean hasCreateAlias(String line) {
+        String[] directive = splitKeyword(line);
+        if (!directive[0].equals(KW_CREATE)) {
+            return false;
+        }
+        String[] declaration = splitKeyword(stripParticipant(directive[1]));
+        return splitKeyword(declaration[1])[0].equals("as");
+    }
+
     private static SeqDirectiveResult handleNoteOrLifecycle(
-        String line, LinkedHashSet<String> actors, List<SeqNote> notes, List<SeqLifecycle> lifecycles,
-        int atMsg, Set<LifecycleKind> observedLifecycles, BodySink sink, int lineIndex
+        String line, LinkedHashSet<String> actors, Map<String, String> actorLabels,
+        List<SeqNote> notes, List<SeqLifecycle> lifecycles, int atMsg,
+        Set<LifecycleKind> observedLifecycles, BodySink sink, int lineIndex
     ) {
         String[] kwRest = splitKeyword(line);
         String keyword = kwRest[0].equalsIgnoreCase(KW_NOTE) ? KW_NOTE : kwRest[0];
@@ -2985,9 +3028,20 @@ public final class DslParser {
                 return SeqDirectiveResult.CONSUMED;
             }
             case KW_CREATE -> {
-                // `create [participant] X` REGISTERS the actor first-seen (create introduces it) and
-                // starts its lifeline mid-diagram. An empty/over-cap actor is inert.
-                String rawActor = stripParticipant(kwRest[1]).strip();
+                // A create declaration introduces the actor and can name a separate display alias.
+                String rawActor = stripParticipant(kwRest[1]);
+                String[] declaration = splitKeyword(rawActor);
+                if (splitKeyword(declaration[1])[0].equals("as")) {
+                    String actor = registerSequenceParticipant(declaration[0], declaration[1], actors,
+                        actorLabels, sink, lineIndex, line);
+                    if (actor == null) {
+                        sequenceLoss(sink, lineIndex, line, "create directive has a malformed participant alias", false);
+                    } else if (actors.contains(actor)) {
+                        lifecycles.add(new SeqLifecycle(actor, true, atMsg));
+                        reportLifecycleLoss(observedLifecycles, actor, true, actor, sink, lineIndex, line);
+                    }
+                    return SeqDirectiveResult.CONSUMED;
+                }
                 String actor = cap(rawActor);
                 if (!actor.isEmpty()) {
                     registerActor(actors, actor);
@@ -3400,6 +3454,8 @@ public final class DslParser {
     private static final String KW_STATE = "state";
     private static final Pattern STATE_ALIAS = Pattern.compile(
         "state\\s+\"([^\"]+)\"\\s+as\\s+([^\\s#{}:\"]+)");
+    private static final Set<String> STATE_DIRECTIVES = Set.of(
+        "note", "hide", "show", "classDef", "class");
 
     /// Scan a STATE-DIAGRAM body for the first composite-state block opener (plan 8a991947 slice 2),
     /// returning its {@link UnsupportedConstruct} with a 0-BASED `line` index into `lines`, or `null`.
@@ -3493,6 +3549,11 @@ public final class DslParser {
             if (declareStateAlias(line, nodeLabels, nodeShapes, nodeColors, sink, i)) {
                 continue;
             }
+            int colon = line.indexOf(':');
+            if (colon >= 0 && line.startsWith(":::", colon)) {
+                stateLoss(sink, i, line, "an unsupported inline state class was ignored", true);
+                continue;
+            }
             // Split off the FIRST ` : ` tail. The colon FOLLOWS the destination, so scan arrows on the
             // pre-colon segment: the tail is a transition label (arrows present) or a display name (not).
             String[] peeled = peelLabel(line);
@@ -3500,6 +3561,12 @@ public final class DslParser {
             String tail = peeled[1] == null ? null : cap(peeled[1]);
             List<Integer> arrows = topLevelArrows(edgesPart);
             if (arrows.isEmpty()) {
+                String[] statement = splitKeyword(edgesPart);
+                if (isReservedDirectiveLine(statement)
+                    || (STATE_DIRECTIVES.contains(statement[0]) && !statement[1].isEmpty())) {
+                    stateLoss(sink, i, line, "an unsupported state directive was ignored", true);
+                    continue;
+                }
                 // The explicit keyword introduces a description. The bare colon form
                 // is a legacy display-name declaration and keeps its anchor behavior.
                 String[] pc = peelStateEndpoint(edgesPart);
@@ -3514,7 +3581,7 @@ public final class DslParser {
                         continue;
                     }
                 }
-                if (rawId.isEmpty() || rawId.equals(STATE_TOKEN)) {
+                if (!isStateEndpoint(rawId) || rawId.equals(STATE_TOKEN)) {
                     stateLoss(sink, i, line, "a state declaration has no usable id", false);
                     continue;
                 }
@@ -3524,7 +3591,7 @@ public final class DslParser {
                     stateLoss(sink, i, line, "state node limit exceeded", false);
                     continue;
                 }
-                if (explicit && tail == null && line.indexOf(':') >= 0) {
+                if (explicit && tail == null && colon >= 0) {
                     stateLoss(sink, i, line, "a state description has no text", false);
                 } else if (tail != null && explicit) {
                     String previous = stateDescriptions.putIfAbsent(id, tail);
@@ -3560,7 +3627,7 @@ public final class DslParser {
             boolean dropped = false;
             for (String ep : raw) {
                 String[] pc = peelStateEndpoint(ep);
-                if (pc[0].isEmpty()) {
+                if (!isStateEndpoint(pc[0])) {
                     dropped = true;
                     break;
                 }
@@ -3568,7 +3635,7 @@ public final class DslParser {
                 colors.add(pc[1]);
             }
             if (dropped) {
-                stateLoss(sink, i, line, "a state transition is missing an endpoint", false);
+                stateLoss(sink, i, line, "a state transition has an invalid endpoint", false);
                 continue;
             }
             // Wire one edge per hop. `[*]` resolves per ROLE: as a hop's SOURCE it is __start__, as its
@@ -3625,7 +3692,8 @@ public final class DslParser {
             return false;
         }
         Matcher alias = STATE_ALIAS.matcher(line);
-        if (!alias.matches() || alias.group(1).isBlank() || alias.group(2).equals(STATE_TOKEN)
+        if (!alias.matches() || alias.group(1).isBlank() || !isStateEndpoint(alias.group(2))
+            || alias.group(2).equals(STATE_TOKEN)
             || alias.group(2).equals(START_ID) || alias.group(2).equals(END_ID)) {
             stateLoss(sink, lineIndex, line, "malformed state alias", false);
             return true;
@@ -3650,6 +3718,12 @@ public final class DslParser {
         if (sink != null) {
             sink.drop(line, text, reason, unsupported);
         }
+    }
+
+    private static boolean isStateEndpoint(String id) {
+        return id.equals(STATE_TOKEN) || (!id.isEmpty() && !hasUnparsedGraphSyntax(id)
+            && id.indexOf('[') < 0 && id.indexOf(']') < 0
+            && id.indexOf('{') < 0 && id.indexOf('}') < 0);
     }
 
     /// Peels an OPTIONAL trailing `#hex` colour off a state endpoint token, returning
