@@ -140,7 +140,97 @@ class NonMermaidBareLineCaveatTest {
             "and its message claims no loss: " + r.diagnostics().message());
     }
 
+    // ---- the edges of each arm: one assertion per boundary -----------------------------------
+
+    @Test
+    void aSingleTokenIsANodeEvenWhenItIsTheOperator() {
+        // The `tokens.size() < 2` guard. Without it a lone `+` or `<` matches its own arm.
+        assertStaysANode("+");
+        assertStaysANode("<");
+    }
+
+    @Test
+    void anOperatorGluedToANameIsNotALoneOperator() {
+        // equals, not startsWith / endsWith.
+        assertStaysANode("+B");
+        assertStaysANode("A<");
+    }
+
+    @Test
+    void theStatusFormIsExactInCaseCountAndWord() {
+        assertStaysANode("Status A danger");        // the keyword is case-sensitive
+        assertStaysANode("status A Danger");        // and so is the status word
+        assertStaysANode("status A danger zone");   // exactly three tokens, not three or more
+        assertStaysANode("status A critical");      // only the four built-in status words
+    }
+
+    @Test
+    void theOtherLoneOperatorsAreStillDrawn() {
+        // The release note's "Not covered" list, and each covered operator at its uncovered end.
+        assertStaysANode("A >");
+        assertStaysANode("> B");
+        assertStaysANode("A -");
+        assertStaysANode("- B");
+        assertStaysANode("< B");
+        assertStaysANode("A +");
+    }
+
+    @Test
+    void aNodeWithItsOwnLabelIsNotABareLine() {
+        // `+ A[Start]` mints id `+ A` labelled `Start`, as it did before plan 233e942e: the reason
+        // "a node named after the whole line" would be false for it.
+        assertStaysANode("+ A[Start]", "+ A", "Start");
+        // The escape the release note gives for a name that is exactly one of the forms.
+        assertStaysANode("n1[status is ok]", "n1", "status is ok");
+        assertStaysANode("n2[+ Add item]", "n2", "+ Add item");
+        assertStaysANode("n3[Is count <]", "n3", "Is count <");
+    }
+
+    @Test
+    void aNodeNameThatIsExactlyAFormIsDroppedAndNamed() {
+        // The release note's three examples of the cost: legal-looking names, dropped, never silently.
+        assertDroppedAndNamed("status is ok", DslParser.REASON_STATUS_LINE);
+        assertDroppedAndNamed("+ Add item", DslParser.REASON_LEADING_PLUS);
+        assertDroppedAndNamed("Is count <", DslParser.REASON_TRAILING_LT);
+    }
+
+    @Test
+    void theSameSpellingsInsideAnEdgeLineAreStillDrawn() {
+        // Not covered, and said so in the release note: the check is on arrowless lines only.
+        assertEdgeLineUntouched("+ A --> B", "+ A->B");
+        assertEdgeLineUntouched("A --> B <", "A->B <");
+    }
+
     // ---- helpers -----------------------------------------------------------------------------
+
+    /// A bare line that must still mint exactly one node named by the whole line, with no caveat.
+    private static void assertStaysANode(String line) {
+        assertStaysANode(line, line, null);
+    }
+
+    private static void assertStaysANode(String line, String id, String label) {
+        String dsl = VALID + "    " + line + "\n";
+        Flowchart fc = parseFlowchart(dsl);
+        assertEquals(List.of("A", "B", id), ids(fc), "[" + line + "] is still a node");
+        if (label != null) {
+            assertEquals(label, fc.nodes().getLast().label(), "[" + line + "] keeps its own label");
+        }
+        assertNoCaveat(line, dsl);
+    }
+
+    private static void assertEdgeLineUntouched(String line, String edge) {
+        String dsl = "flowchart TD\n    " + line + "\n";
+        assertEquals(List.of(edge), edges(parseFlowchart(dsl)), "[" + line + "] is still an edge");
+        assertNoCaveat(line, dsl);
+    }
+
+    private static void assertNoCaveat(String line, String dsl) {
+        assertEquals(0, DslParser.flowchartBodyCensus(dsl).droppedTotal(), "[" + line + "] nothing dropped");
+        RenderResult r = Sirentide.renderWithDiagnostics(dsl);
+        assertEquals(Outcome.OK, r.diagnostics().outcome(), "[" + line + "]");
+        assertTrue(r.diagnostics().detail().isEmpty(),
+            "[" + line + "] carries no caveat: " + r.diagnostics().detail());
+    }
 
     /// One form on physical line 3, beside a valid edge on line 2.
     private static void assertDroppedAndNamed(String form, String reason) {

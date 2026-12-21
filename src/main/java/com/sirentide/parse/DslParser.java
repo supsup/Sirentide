@@ -1283,9 +1283,10 @@ public final class DslParser {
                 // `+ B`. parseEndpoint ACCEPTS each one as a bare id, which is why it minted a node
                 // named after the whole line at outcome=OK. Ordered AFTER the endpoint validator on
                 // purpose: only a line that would otherwise MINT reaches this check, so a line the
-                // validator already drops keeps its existing reason. Named forms, not a general
-                // predicate — see unreadBareLineReason for why.
-                String unread = unreadBareLineReason(line);
+                // validator already drops keeps its existing reason. BARE ids only (a null shape):
+                // `+ A[Start]` carries its own label, is not one of the named forms, and still mints
+                // id `+ A`. Named forms, not a general predicate — see unreadBareLineReason for why.
+                String unread = node.shape() == null ? unreadBareLineReason(line) : null;
                 if (unread != null) {
                     if (sink != null) {
                         sink.drop(i, line, unread, false);
@@ -3389,7 +3390,8 @@ public final class DslParser {
     }
 
     /// The `REASON_*` phrase for an arrowless flowchart line that is one of the THREE NAMED
-    /// non-Mermaid forms of plan 233e942e, or `null`. Each form used to parse as a bare node whose
+    /// non-Mermaid forms of plan 233e942e, or `null`. The caller asks only about a line that parsed as
+    /// a BARE id; a line with a shape opener (`+ A[Start]`) never reaches here. Each form used to parse as a bare node whose
     /// id was the entire source line, at outcome=OK, with no caveat; the caller now drops the line
     /// and names it, the same drop-and-name convention as {@link #isUnknownDirectiveShape} and the
     /// operator-residue guard. One family per arm, each matched on whitespace-separated tokens
@@ -3405,7 +3407,9 @@ public final class DslParser {
     /// UnknownDirectiveShapeTest control 1), so a wider rule such as "a bare line with spaces"
     /// would condemn legal input, and this repository has no parser-extracted corpus to check a
     /// wider rule against. A named form asserts only about the input it names. So `status report`,
-    /// `x < y`, `A + B` and `C++` are untouched: none is one of the three forms.
+    /// `x < y`, `A + B` and `C++` are untouched: none is one of the three forms. A bare name that IS
+    /// exactly one of the forms (`status is ok`, `+ Add item`, `Is count <`) is dropped and named; the
+    /// author keeps it as a bracketed label (`n1[status is ok]`).
     private static String unreadBareLineReason(String line) {
         List<String> tokens = whitespaceTokens(line);
         if (tokens.size() < 2) {

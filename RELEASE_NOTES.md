@@ -17,8 +17,11 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
   and exits `0`, and `--strict` exits `1`. On a flowchart line with no arrow, three forms are
   matched, and only these: exactly `status <id> <word>` where the word is `danger`, `warn`, `ok`
   or `neutral` (the supported spelling is `class A status-danger`); a lone `+` as the first word;
-  a lone `<` as the last word. Multi-word node names stay nodes: `status report`, `x < y`,
-  `Tax + fees` and `C++ build` are unchanged. A flowchart whose body is only such lines now has
+  a lone `<` as the last word. A line of exactly one of those shapes is dropped even when it was
+  meant as a node name: `status is ok`, `+ Add item` and `Is count <` used to draw and no longer
+  do. To keep such a name, write it as a bracketed label: `n1[status is ok]`. Other multi-word
+  node names are unchanged, for example `status report`, `x < y`, `Tax + fees` and `C++ build`,
+  and so is a node with its own label, such as `+ A[Start]`. A flowchart whose body is only such lines now has
   no nodes, so it reports the emptied-flowchart `PARSE_ERROR` instead of `OK`. Not covered, and
   still drawn as a node with no caveat: the same spellings inside an edge line (`+ A --> B`,
   `A --> B <`), a lone `>` or `-`, and `status A` followed by any other word.
