@@ -155,8 +155,8 @@ The exit code tells you what `/docs` would do with that fence.
   coverage, untypeset math, a math fragment the fragment guard refused, or a lint finding).
   In that case the
   SVG **is** written: it is exactly what `/docs` would serve, and worth inspecting.
-  The dropped-statement caveat exists for flowcharts only. A `sequence`, `pie`, `timeline` or
-  `gantt` line the parser cannot read is skipped with no caveat, so `--strict` cannot see it.
+  Strict mode catches only losses that the renderer reports. For example, an unsupported
+  `opt` frame in a sequence diagram raises a caveat. A line skipped silently cannot trigger one.
 - **`2`** — loud error: no capturable fence (including a fence nested inside another fence —
   the bake leaves those literal), unreadable input, a Markdown file over the 8 MB cap, or an
   unwritable `-o` destination. Nothing is written. Also `2`: an unknown command or bad flags,
@@ -168,11 +168,12 @@ happens and really serves that SVG.
 
 **Check every diagram on one page.** Use `--all` to check all complete top-level
 static Sirentide fences in document order. Each report on stderr gives the fence number
-and opening line, both starting at 1. The command leaves stdout empty.
+and opening line, both starting at 1. The command leaves stdout empty. Try the commands
+below on `first.md` after adding two more diagrams in separate fences.
 
 ```bash
-sirentide render guide.md --all --strict
-sirentide render guide.md --all -o diagrams/
+sirentide render first.md --all --strict
+sirentide render first.md --all -o diagrams/
 ```
 
 The second command creates the directory if needed. If fence 2 fails to render,
@@ -181,7 +182,8 @@ is replaced atomically. An older `diagram-002.svg` stays untouched, so use a fre
 directory when collecting artifacts. A strict caveat still produces an SVG.
 
 Exit `1` means at least one diagram failed or strict mode rejected a caveat.
-Exit `2` takes precedence for usage and I/O errors or a page with no captured fences.
+Exit `2` takes precedence for usage errors, a page with no captured fences or an I/O
+failure, including a failed write to stderr.
 The scanner skips nested examples, frame decks and unclosed tails. With
 `--source-hash`, each report starts with the hash of that fence's original body bytes.
 

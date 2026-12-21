@@ -1,6 +1,10 @@
 package com.sirentide.cli;
 
 import com.sirentide.parse.DslParser;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -177,13 +181,34 @@ class CliAllFencesTest {
     }
 
     @Test
+    void aLostReportIsAnIoErrorEvenIfRenderingSucceedsOrStrictFails() throws Exception {
+        for (String body : List.of(PIE, CAVEAT)) {
+            String file = page(fence(body));
+            try (var out = new PrintStream(OutputStream.nullOutputStream());
+                 var err = new PrintStream(new OutputStream() {
+                     @Override public void write(int b) throws IOException {
+                         throw new IOException("closed diagnostic pipe");
+                     }
+                 }, true, StandardCharsets.UTF_8)) {
+                int code = Main.run(new String[]{"render", file, "--all", "--strict"},
+                    InputStream.nullInputStream(), out, err);
+                assertTrue(err.checkError());
+                assertEquals(2, code);
+            }
+        }
+    }
+
+    @Test
     void outputErrorsOutrankRenderFailuresAndDoNotSuppressLaterChecks() throws Exception {
         String page = page(fence(BAD) + fence(FLOW) + fence(PIE));
         Files.createDirectory(tmp.resolve("diagram-002.svg"));
         var result = run("render", page, "--all", "-o", tmp.toString());
         assertEquals(2, result.exitCode());
         assertTrue(result.err().contains("fence 1 (line 1): diagram did not render"), result.err());
-        assertTrue(result.err().contains("fence 2 (line 4): could not write"), result.err());
+        assertEquals(List.of("sirentide: fence 2 (line 4): cannot write '"
+            + tmp.resolve("diagram-002.svg") + "': is a directory"),
+            result.err().lines().filter(line -> line.contains("diagram-002.svg")).toList());
+        assertEquals(1, result.err().lines().filter(line -> line.contains("fence 2 (")).count());
         assertTrue(Files.isRegularFile(tmp.resolve("diagram-003.svg")));
     }
 

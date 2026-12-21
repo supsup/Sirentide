@@ -368,7 +368,7 @@ public final class Main {
                 int[] starts = sourceHash ? byteLineStarts(markdownBytes, lines.length) : null;
                 if (all) {
                     return renderAll(new MarkdownPage(lines, markdownBytes, starts, fences),
-                        Path.of(source), outPath, strict, backend, options, out, err);
+                        Path.of(source), outPath, strict, backend, options, err);
                 }
 
                 var first = fences.getFirst();
@@ -680,7 +680,7 @@ public final class Main {
     private record MarkdownPage(String[] lines, byte[] raw, int[] starts, List<FenceExtractor.Fence> fences) {}
 
     private static int renderAll(MarkdownPage page, Path source, String outPath, boolean strict,
-                                 LatteXBackend backend, RenderOptions options, PrintStream out, PrintStream err) {
+                                 LatteXBackend backend, RenderOptions options, PrintStream err) {
         Path directory = null;
         if (outPath != null) {
             if (outPath.isBlank()) {
@@ -723,8 +723,7 @@ public final class Main {
                     exit = 2;
                     continue;
                 }
-                if (writeOutput(result.svg(), dest.toString(), out, err) != 0) {
-                    err.println(prefix + "could not write " + dest);
+                if (writeFile(result.svg(), dest.toString(), err, prefix, ATOMIC_REPLACE) != 0) {
                     exit = 2;
                     continue;
                 }
@@ -734,7 +733,9 @@ public final class Main {
                 err.println(prefix + "rendered");
             }
         }
-        return exit;
+        // The report is the only output in check mode. PrintStream records failed
+        // writes internally, including a final flush failure.
+        return err.checkError() ? 2 : exit;
     }
 
     /// Write a raw-DSL bake, or refuse it LOUDLY — the truthful render-check posture the
@@ -912,14 +913,18 @@ public final class Main {
             }
             return 0;
         }
+        return writeFile(svg, outPath, err, CAVEAT_PREFIX, mover);
+    }
+
+    private static int writeFile(String svg, String outPath, PrintStream err, String prefix, Mover mover) {
         Path dest = Path.of(outPath);
         if (Files.isDirectory(dest, LinkOption.NOFOLLOW_LINKS)) {
-            err.println("sirentide: cannot write '" + outPath + "': is a directory");
+            err.println(prefix + "cannot write '" + outPath + "': is a directory");
             return 2;
         }
         Path parent = dest.toAbsolutePath().getParent();
         if (parent == null) {
-            err.println("sirentide: cannot write '" + outPath + "': no parent directory");
+            err.println(prefix + "cannot write '" + outPath + "': no parent directory");
             return 2;
         }
         Path tmp = null;
@@ -932,11 +937,11 @@ public final class Main {
             // Fail closed (review sirentide/490 B1): a non-atomic replacement could leave the
             // destination incomplete on failure — refuse it; the finally block removes the
             // completed temp sibling and the existing destination stays byte-identical.
-            err.println("sirentide: cannot write '" + outPath + "': filesystem does not support"
+            err.println(prefix + "cannot write '" + outPath + "': filesystem does not support"
                 + " atomic replace — refusing a non-atomic overwrite (existing file untouched)");
             return 2;
         } catch (IOException e) {
-            err.println("sirentide: cannot write '" + outPath + "': " + e.getMessage());
+            err.println(prefix + "cannot write '" + outPath + "': " + e.getMessage());
             return 2;
         } finally {
             if (tmp != null) {
