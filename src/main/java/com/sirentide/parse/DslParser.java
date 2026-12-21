@@ -1279,6 +1279,19 @@ public final class DslParser {
                     }
                     continue;
                 }
+                // THREE NAMED NON-MERMAID FORMS (plan 233e942e): `status A danger`, `A <` and
+                // `+ B`. parseEndpoint ACCEPTS each one as a bare id, which is why it minted a node
+                // named after the whole line at outcome=OK. Ordered AFTER the endpoint validator on
+                // purpose: only a line that would otherwise MINT reaches this check, so a line the
+                // validator already drops keeps its existing reason. Named forms, not a general
+                // predicate — see unreadBareLineReason for why.
+                String unread = unreadBareLineReason(line);
+                if (unread != null) {
+                    if (sink != null) {
+                        sink.drop(i, line, unread, false);
+                    }
+                    continue;
+                }
                 if (registerNode(nodeLabels, nodeShapes, nodeColors, node)) {
                     joinOpenClusters(clusterStack, node.id());
                 }
@@ -1639,6 +1652,21 @@ public final class DslParser {
         "a directive-shaped line whose keyword this parser does not know (a bare first word carrying "
             + "no `[`/`{`/`(`/`\"` delimiter, followed by a `key:value` payload) — it would otherwise "
             + "mint a node wearing its own directive text as a name";
+    // The three named non-Mermaid forms of plan 233e942e, one phrase per family. See
+    // unreadBareLineReason for what each matches and why the matches are this narrow.
+    static final String REASON_STATUS_LINE =
+        "a `status <id> <danger|warn|ok|neutral>` line, which this parser does not understand "
+            + "(`status` is not a flowchart statement; a status colour is assigned with "
+            + "`class <id> status-danger`, `status-warn`, `status-ok` or `status-neutral`) — it would "
+            + "otherwise mint a node named after the whole line";
+    static final String REASON_TRAILING_LT =
+        "a lone `<` at the end of a line with no arrow, which this parser does not understand (it "
+            + "is not an edge operator, and the bidirectional `<-->` is not supported) — it would "
+            + "otherwise mint a node named after the whole line";
+    static final String REASON_LEADING_PLUS =
+        "a lone `+` at the start of a line with no arrow, which this parser does not understand "
+            + "(`+` is not a flowchart operator) — it would otherwise mint a node named after the "
+            + "whole line";
 
     /// How many dropped statements a census RETAINS. The count is exact; only the retained sample is
     /// bounded — the same cap discipline every other list in this parser follows, so a 10k-line body
@@ -3358,6 +3386,64 @@ public final class DslParser {
             }
         }
         return false;
+    }
+
+    /// The `REASON_*` phrase for an arrowless flowchart line that is one of the THREE NAMED
+    /// non-Mermaid forms of plan 233e942e, or `null`. Each form used to parse as a bare node whose
+    /// id was the entire source line, at outcome=OK, with no caveat; the caller now drops the line
+    /// and names it, the same drop-and-name convention as {@link #isUnknownDirectiveShape} and the
+    /// operator-residue guard. One family per arm, each matched on whitespace-separated tokens
+    /// (any {@link Character#isWhitespace} run, so a tab cannot restore the mint):
+    ///   - STATUS-KEYWORD LINE: exactly three tokens, `status <id> <word>`, where `<word>` is one of
+    ///     the built-in status words ({@link #STATUS_WORDS}: danger, warn, ok, neutral). The
+    ///     supported spelling is `class <id> status-danger`.
+    ///   - LEADING OPERATOR: the first of two or more tokens is a lone `+` (`+ B`).
+    ///   - TRAILING OPERATOR: the last of two or more tokens is a lone `<` (`A <`).
+    ///
+    /// NAMED FORMS, NOT A GENERAL PREDICATE, and the narrowness is the point (ruled for plan
+    /// 233e942e). A multi-word bare line is a LEGAL node here (`Two Words Bare`, pinned by
+    /// UnknownDirectiveShapeTest control 1), so a wider rule such as "a bare line with spaces"
+    /// would condemn legal input, and this repository has no parser-extracted corpus to check a
+    /// wider rule against. A named form asserts only about the input it names. So `status report`,
+    /// `x < y`, `A + B` and `C++` are untouched: none is one of the three forms.
+    private static String unreadBareLineReason(String line) {
+        List<String> tokens = whitespaceTokens(line);
+        if (tokens.size() < 2) {
+            return null;                        // a single token is a node (`status`, `+`, `<`)
+        }
+        if (tokens.size() == 3 && tokens.get(0).equals("status")
+                && STATUS_WORDS.containsValue(tokens.get(2))) {
+            return REASON_STATUS_LINE;
+        }
+        if (tokens.getFirst().equals("+")) {
+            return REASON_LEADING_PLUS;
+        }
+        if (tokens.getLast().equals("<")) {
+            return REASON_TRAILING_LT;
+        }
+        return null;
+    }
+
+    /// The tokens of `line` split on runs of {@link Character#isWhitespace} — the same notion of
+    /// whitespace `String.strip()` and {@link #trailingHex} use, wider than {@link #splitKeyword}'s
+    /// space-or-tab cut.
+    private static List<String> whitespaceTokens(String line) {
+        List<String> tokens = new ArrayList<>();
+        int n = line.length();
+        int i = 0;
+        while (i < n) {
+            while (i < n && Character.isWhitespace(line.charAt(i))) {
+                i++;
+            }
+            int start = i;
+            while (i < n && !Character.isWhitespace(line.charAt(i))) {
+                i++;
+            }
+            if (i > start) {
+                tokens.add(line.substring(start, i));
+            }
+        }
+        return tokens;
     }
 
     private static String[] splitKeyword(String line) {

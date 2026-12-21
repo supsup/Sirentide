@@ -8,6 +8,20 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
 
 ## Unreleased
 
+- *2026-12-21.* **Three non-Mermaid flowchart lines are dropped and named instead of drawn (plan
+  233e942e).** `status A danger`, `A <` and `+ B` each used to draw one node whose name was the
+  whole line, with `outcome=OK`, `"Rendered successfully."` and no caveat. Each is now dropped,
+  the rest of the diagram still renders, and the existing dropped-statement caveat names the line
+  and the reason, the same way as an unknown directive-shaped line: `render` prints
+  `sirentide: rendered, with caveats — dropped statement(s): 1; line 3: status A danger` to stderr
+  and exits `0`, and `--strict` exits `1`. On a flowchart line with no arrow, three forms are
+  matched, and only these: exactly `status <id> <word>` where the word is `danger`, `warn`, `ok`
+  or `neutral` (the supported spelling is `class A status-danger`); a lone `+` as the first word;
+  a lone `<` as the last word. Multi-word node names stay nodes: `status report`, `x < y`,
+  `Tax + fees` and `C++ build` are unchanged. A flowchart whose body is only such lines now has
+  no nodes, so it reports the emptied-flowchart `PARSE_ERROR` instead of `OK`. Not covered, and
+  still drawn as a node with no caveat: the same spellings inside an edge line (`+ A --> B`,
+  `A --> B <`), a lone `>` or `-`, and `status A` followed by any other word.
 - *2026-12-08.* **State, sequence and flowchart labels (plan c892e2e5).**
   Explicit `state Open : waits for a reply` puts the description below the name inside the
   same box. `state "Ready" as Open` sets the display name while transitions keep using
