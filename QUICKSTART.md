@@ -79,7 +79,7 @@ info string is exactly `sirentide`:
 ````markdown
 # First diagram
 
-Any prose. Only the first sirentide fence is rendered.
+Any prose. The default command renders the first sirentide fence.
 
 ```sirentide
 flowchart TD
@@ -144,7 +144,7 @@ markdown file and bakes it —
 sirentide render first.md          # SVG to stdout
 sirentide render first.md -o out.svg   # SVG to a file (atomic write)
 ```
-The exit code tells you what `/docs` would do with the page:
+The exit code tells you what `/docs` would do with that fence.
 
 - **`0`** — the fence renders; the SVG you got is what the page will embed.
 - **`1`** — a fence was found but it does **not** render: `/docs` would keep the fence verbatim
@@ -166,6 +166,25 @@ The exit code tells you what `/docs` would do with the page:
 Without `--strict`, a caveat goes to stderr and the exit stays `0`, because the bake really
 happens and really serves that SVG.
 
+**Check every diagram on one page.** Use `--all` to check all complete top-level
+static Sirentide fences in document order. Each report on stderr gives the fence number
+and opening line, both starting at 1. The command leaves stdout empty.
+
+```bash
+sirentide render guide.md --all --strict
+sirentide render guide.md --all -o diagrams/
+```
+
+The second command creates the directory if needed. If fence 2 fails to render,
+fences 1 and 3 can still produce `diagram-001.svg` and `diagram-003.svg`. Each file
+is replaced atomically. An older `diagram-002.svg` stays untouched, so use a fresh
+directory when collecting artifacts. A strict caveat still produces an SVG.
+
+Exit `1` means at least one diagram failed or strict mode rejected a caveat.
+Exit `2` takes precedence for usage and I/O errors or a page with no captured fences.
+The scanner skips nested examples, frame decks and unclosed tails. With
+`--source-hash`, each report starts with the hash of that fence's original body bytes.
+
 **Every form and flag.** `sirentide --help` prints the full text to stderr (it is treated as a
 usage error, so it exits `2`); in short:
 
@@ -173,13 +192,15 @@ usage error, so it exits `2`); in short:
 |---|---|
 | `sirentide` | raw DSL on stdin, SVG on stdout (the original shape) |
 | `sirentide render <file.md>` | render the first fence the `/docs` bake would capture |
+| `sirentide render <file.md> --all` | check every static Sirentide fence the bake would capture |
 | `sirentide render -` | raw DSL on stdin, like the first form, plus flags and caveat reporting (the bare form takes no flags and prints no caveats) |
 | `sirentide render --batch` | many NUL-separated sources on stdin, one NUL-terminated record each |
 
 | Flag | What it does |
 |---|---|
-| `-o PATH` | write the SVG to `PATH` (atomic replace) instead of stdout; not with `--batch` |
-| `--png PATH` | also screenshot the SVG to a PNG, through BrewShot; not with `--batch` |
+| `--all` | check every static diagram in a Markdown file, with optional directory output |
+| `-o PATH` | write one SVG to `PATH`, or use `PATH` as a directory with `--all`. Unavailable with `--batch` |
+| `--png PATH` | also screenshot a single SVG to a PNG through BrewShot. Unavailable with `--batch` or `--all` |
 | `--brewshot PATH` | the BrewShot jar `--png` uses (or `SIRENTIDE_BREWSHOT_JAR`); not bundled, so `--png` without it is a usage error |
 | `--strict` | any caveat fails the run with exit `1` (the SVG is still written) |
 | `--math` | typeset `$…$` label runs with LatteX (see the note above) |
@@ -187,15 +208,15 @@ usage error, so it exits `2`); in short:
 | `--lint-overlap` | also report text that overlaps text in another element, as a caveat |
 | `--source-hash` | also print the SHA-256 of the raw source bytes to stderr; output and exit unchanged |
 
-`-o` writes are **atomic — unconditionally**: the SVG is fully written to a temp sibling and then
-*atomically* moved onto the destination, so a failed run never truncates or corrupts an existing
-file. On a filesystem that cannot replace atomically, the CLI **refuses with exit 2** and leaves
-the destination untouched — there is no non-atomic fallback. (A destination that is a directory
-is refused; a symlink destination — even one pointing at a directory — is replaced as a path
-entry, not written through, its target untouched; `-o` naming the input file is a safe full
-replace.) Fence **extraction is scanner-parity** with
-the `/docs` bake's `SirentideDiagramConverter` (the Stafficy-repo pre-flexmark pass) — see the
-contract note on `FenceExtractor` and its cross-repository fixture test.
+Each SVG write is **atomic**. The CLI writes a temporary sibling and moves it into place.
+If the filesystem cannot replace a file atomically, the CLI leaves the destination untouched
+and exits with code 2. With `--all`, other files in the same run can still be written.
+The CLI refuses a numbered output that names the Markdown input.
+
+For a single diagram, `-o` can replace the input file. A directory is refused. If the
+destination is a symlink, the CLI replaces the link itself and leaves its target untouched.
+Both Markdown modes use the fence rules from the `/docs` bake's `SirentideDiagramConverter`.
+See the contract on `FenceExtractor` and its cross-repository fixture test.
 
 ## 4. From Java, and the diagram language
 

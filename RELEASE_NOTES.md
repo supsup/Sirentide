@@ -8,6 +8,11 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
 
 ## Unreleased
 
+- *2026-12-21.* **Check every diagram on a Markdown page (plan 76915a68).**
+  `sirentide render page.md --all` checks each static Sirentide fence and reports its
+  number and opening line. A failed diagram sets a failing exit code and checking continues.
+  Add `-o images/` to save numbered SVGs. The default render still checks the first fence.
+
 - *2026-12-08.* **State, sequence and flowchart labels (plan c892e2e5).**
   Explicit `state Open : waits for a reply` puts the description below the name inside the
   same box. `state "Ready" as Open` sets the display name while transitions keep using

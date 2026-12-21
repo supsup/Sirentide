@@ -37,7 +37,11 @@ import java.util.Set;
 ///   see {@link #run}). `-o PATH` writes the SVG to a file instead of stdout (atomically — see
 ///   {@link #writeOutput}).
 ///
-/// ## Exit-code contract (review sirentide/471 B3 — truthful about what /docs would serve)
+/// - `sirentide render <file.md> --all [-o DIR]` checks every complete static diagram,
+///   reports its opening line on stderr and optionally writes a numbered SVG per success.
+///   Checks continue on failure. The highest exit code wins.
+///
+/// ## Single-diagram exit codes (review sirentide/471 B3)
 /// - `0` — the fence renders; the SVG written IS what the `/docs` bake would embed.
 /// - `1` — a ```sirentide fence was found but its body does NOT render. `/docs` would NOT serve
 ///   an SVG for it: the bake keeps the original fence verbatim and prepends a visible caption
@@ -66,12 +70,19 @@ public final class Main {
         Usage:
           sirentide                             Read a DSL source from stdin, bake to stdout (legacy M0 shape).
           sirentide render <file.md> [flags]    Render the first ```sirentide fence the /docs bake would capture.
+          sirentide render <file.md> --all      Check every static Sirentide fence the bake would capture.
           sirentide render - [flags]            Same as the legacy shape (raw DSL on stdin), verb spelling.
           sirentide render --batch [flags]      Many raw DSL sources in one JVM: NUL-separated on stdin, one
                                                 NUL-terminated record per source on stdout, in order.
 
         Flags:
-          -o PATH          write the SVG here instead of stdout (atomic replace)
+          --all            check every static Sirentide fence in a Markdown file, in order.
+                           Report each fence number and opening line on stderr. No stdout.
+                           With -o DIR, write diagram-001.svg, diagram-002.svg, etc. A failed
+                           render leaves its destination untouched. Check the exit status.
+                           Incompatible with stdin, --batch and --png.
+          -o PATH          write the SVG here instead of stdout (atomic replace), or name the
+                           output directory with --all
           --png PATH       ALSO screenshot the baked SVG to a PNG, for a local file:// review
                            artifact in one step instead of a second manual pass
           --brewshot PATH  the BrewShot jar --png shells out to; or set SIRENTIDE_BREWSHOT_JAR.
@@ -107,6 +118,10 @@ public final class Main {
                            `sirentide: source sha256:<64 lowercase hex>`. The SVG, -o file and
                            exit code are unchanged. See "Source hash" below for the exact bytes.
 
+        With --all, each source hash and diagnostic identifies the fence and its opening line.
+        Checking continues after a broken diagram. Exit 1 if any render fails or --strict rejects
+        a caveat. A usage error, an output error or no complete fences gives exit 2.
+
         --batch: a source is everything up to a NUL byte (a trailing NUL ends the last source; it
         does not start an empty one). Each record is the SVG `render -` would print for that source
         alone, or a `sirentide: error: ...` line when it does not render, so record N always answers
@@ -116,8 +131,9 @@ public final class Main {
 
         Source hash (--source-hash): one stderr line per source, printed before that source's
         other diagnostics -- `sirentide: source sha256:<hex>`, or under --batch
-        `sirentide: record N: source sha256:<hex>` (N 1-based, as in the batch caveat lines). It
-        identifies the INPUT, so it prints for a source that does not render too; it never changes
+        `sirentide: record N: source sha256:<hex>`. With --all the format is
+        `sirentide: fence N (line L): source sha256:<hex>`. N and L start at 1.
+        The hash identifies the input, so it prints even for a broken diagram. It never changes
         stdout, the -o file, the exit code, or --strict. What is hashed is the raw bytes as
         received, never a decoded or normalized copy: CRLF, a BOM and invalid UTF-8 all count, so
         a CRLF copy and an LF copy of one diagram hash differently.
@@ -139,10 +155,11 @@ public final class Main {
         (unzip -p sirentide-<version>.jar META-INF/MANIFEST.MF). --source-hash identifies the
         SOURCE, on stderr; it never identifies the renderer that baked it.
 
-        Exit codes: 0 = rendered (the SVG is what /docs would embed). 1 = fence found but it does
-        not render — /docs would keep the fence verbatim with a visible caption; nothing written
-        — OR --strict was passed and the render carried a caveat (a dropped statement, a dropped
-        or shortened label, untypeset math, or a lint finding), where the SVG IS written.
+        Exit codes for a single diagram: 0 = rendered (the SVG is what /docs would embed).
+        1 = fence found but it does not render. /docs would keep the fence verbatim with a
+        visible caption. Nothing is written in that case.
+        1 also applies when --strict rejects a caveat (a dropped statement, a dropped or
+        shortened label, untypeset math, or a lint finding). The SVG is still written.
         2 = loud error (no fence, unreadable/over-cap input, unwritable -o); nothing written.
         -o writes are atomic: the destination is replaced only after a complete render + write, so
         a failure never truncates or corrupts an existing file. A filesystem that cannot replace
@@ -188,10 +205,14 @@ public final class Main {
         boolean math = false;
         boolean lintOverlap = false;
         boolean sourceHash = false;
+        boolean all = java.util.Arrays.asList(args).contains("--all");
         for (int i = 2; i < args.length; i++) {
             String flag = args[i];
             // VALUELESS flags are matched before the needs-a-value arity check below; treating one
             // like -o would consume the next argument and silently eat a path.
+            if ("--all".equals(flag)) {
+                continue;
+            }
             if ("--strict".equals(flag)) {
                 strict = true;
                 continue;
@@ -214,7 +235,7 @@ public final class Main {
                 err.println("sirentide: bad arguments after the file path");
                 return 2;
             }
-            if (i + 1 >= args.length) {
+            if (i + 1 >= args.length || (all && (args[i + 1].startsWith("--") || "-o".equals(args[i + 1])))) {
                 err.print(USAGE);
                 err.println("sirentide: " + flag + " needs a value");
                 return 2;
@@ -229,6 +250,10 @@ public final class Main {
         }
         String source = args[1];
         boolean batch = BATCH.equals(source);
+        if ("--all".equals(source) || (all && (batch || "-".equals(source) || pngPath != null))) {
+            err.println("sirentide: use render <file.md> --all without --batch, stdin or --png");
+            return 2;
+        }
         // --batch writes records to STDOUT and has no single SVG to screenshot, so -o and --png are
         // refused rather than ignored: a --png that quietly produced no PNG is the defect writePng
         // names, and an -o that quietly wrote nothing is the same shape.
@@ -333,35 +358,23 @@ public final class Main {
                     return 2;
                 }
 
-                String fenceBody = FenceExtractor.extractFirstSirentideFence(markdown);
-                if (fenceBody == null) {
+                String[] lines = markdown.split("\n", -1);
+                List<FenceExtractor.Fence> fences = FenceExtractor.scan(lines, all);
+                if (fences.isEmpty()) {
                     err.println("sirentide: no ```sirentide fence found in '" + source + "'"
                         + " (a fence nested inside another fence is not captured — matching the /docs bake)");
                     return 2;
                 }
-                if (sourceHash) {
-                    String hex = fenceBodyHashOrNull(markdownBytes, markdown);
-                    if (hex == null) {
-                        err.println(CAVEAT_PREFIX + SOURCE_HASH_LABEL
-                            + " unavailable -- the fence body could not be located in the file's bytes");
-                    } else {
-                        printSourceHash(hex, err, CAVEAT_PREFIX);
-                    }
+                int[] starts = sourceHash ? byteLineStarts(markdownBytes, lines.length) : null;
+                if (all) {
+                    return renderAll(new MarkdownPage(lines, markdownBytes, starts, fences),
+                        Path.of(source), outPath, strict, backend, options, out, err);
                 }
 
-                // Truthful render-check posture (review sirentide/471 B3): the /docs bake NEVER serves an
-                // SVG for a fence that fails to render — SirentideDiagramConverter keeps the original
-                // fence verbatim and prepends a visible caption. So a not-OK render here is a LOUD exit 1
-                // with NOTHING written: writing the inert shell and exiting 0 would claim a bake outcome
-                // /docs does not produce. The defensive catch mirrors the converter's tryRender
-                // (RuntimeException + StackOverflowError -> degrade, never a crash).
-                RenderResult result = tryRenderWithDiagnostics(fenceBody, renderer, options);
-                if (result == null || result.diagnostics().outcome() != Outcome.OK || result.svg() == null) {
-                    String reason = result == null ? "renderer failure" : result.diagnostics().message();
-                    err.println("sirentide: diagram did not render — " + reason
-                        + "; /docs would keep this fence verbatim with a visible caption (nothing written)");
-                    return 1;
-                }
+                var first = fences.getFirst();
+                if (sourceHash) printFenceHash(markdownBytes, starts, first, err, CAVEAT_PREFIX);
+                RenderResult result = renderFence(first.body(lines), renderer, options, err, CAVEAT_PREFIX);
+                if (result == null) return 1;
                 svg = result.svg();
                 strictFailed = reportCaveats(result, untypeset, strict, err, CAVEAT_PREFIX);
             }
@@ -621,33 +634,107 @@ public final class Main {
         return HexFormat.of().formatHex(sha256().digest(bytes));
     }
 
-    /// The hash of the first captured fence body AS THE FILE HOLDS IT. {@link FenceExtractor} works on
-    /// the decoded text, split on `\n`; the body is the same LINES cut out of the raw bytes split on
-    /// 0x0A, joined with 0x0A. The line structure is the same in both: UTF-8 decoding maps each 0x0A
-    /// byte to one `\n` and never produces `\n` from anything else (a malformed sequence becomes
-    /// U+FFFD without consuming an ASCII byte). The newline counts are compared anyway, and a
-    /// mismatch returns null (reported as unavailable) rather than a digest: a wrong one is worse
-    /// than none.
-    private static String fenceBodyHashOrNull(byte[] raw, String markdown) {
-        int[] range = FenceExtractor.firstSirentideFenceLines(markdown);
-        List<Integer> starts = new java.util.ArrayList<>();
-        starts.add(0);
+    /// Map the decoded LF boundaries back to bytes once for the entire file. Re-encoding a
+    /// decoded body would change malformed UTF-8. An empty index signals a boundary mismatch.
+    private static int[] byteLineStarts(byte[] raw, int lineCount) {
+        int[] starts = new int[lineCount];
+        int line = 1;
         for (int i = 0; i < raw.length; i++) {
             if (raw[i] == '\n') {
-                starts.add(i + 1);
+                if (line == lineCount) return new int[0];
+                starts[line++] = i + 1;
             }
         }
-        long decodedNewlines = markdown.chars().filter(c -> c == '\n').count();
-        if (range == null || decodedNewlines != starts.size() - 1) {
+        return line == lineCount ? starts : new int[0];
+    }
+
+    private static void printFenceHash(byte[] raw, int[] starts, FenceExtractor.Fence fence,
+                                       PrintStream err, String prefix) {
+        if (starts.length == 0) {
+            err.println(prefix + SOURCE_HASH_LABEL
+                + " unavailable -- the fence body could not be located in the file's bytes");
+            return;
+        }
+        int from = starts[fence.first()];
+        // Keep any CR on the last body line, excluding only its LF.
+        int to = fence.endExclusive() == fence.first() ? from : starts[fence.endExclusive()] - 1;
+        MessageDigest digest = sha256();
+        digest.update(raw, from, to - from);
+        printSourceHash(HexFormat.of().formatHex(digest.digest()), err, prefix);
+    }
+
+    /// The bake keeps the original fence on failure. Both Markdown modes must withhold the
+    /// inert SVG in that case, including when the renderer throws (review sirentide/471 B3).
+    private static RenderResult renderFence(String body, MathFragmentRenderer renderer,
+                                             RenderOptions options, PrintStream err, String prefix) {
+        RenderResult result = tryRenderWithDiagnostics(body, renderer, options);
+        if (result == null || result.diagnostics().outcome() != Outcome.OK || result.svg() == null) {
+            String reason = result == null ? "renderer failure" : result.diagnostics().message();
+            err.println(prefix + "diagram did not render — " + reason
+                + "; /docs would keep this fence verbatim with a visible caption (nothing written)");
             return null;
         }
-        int from = starts.get(range[0]);
-        // End of the last body line, excluding its LF: the closer line's start minus one. An empty
-        // body (closer right after the opener) is the empty input.
-        int to = range[1] == range[0] ? from : starts.get(range[1]) - 1;
-        MessageDigest d = sha256();
-        d.update(raw, from, to - from);
-        return HexFormat.of().formatHex(d.digest());
+        return result;
+    }
+
+    private record MarkdownPage(String[] lines, byte[] raw, int[] starts, List<FenceExtractor.Fence> fences) {}
+
+    private static int renderAll(MarkdownPage page, Path source, String outPath, boolean strict,
+                                 LatteXBackend backend, RenderOptions options, PrintStream out, PrintStream err) {
+        Path directory = null;
+        if (outPath != null) {
+            if (outPath.isBlank()) {
+                err.println("sirentide: --all needs a nonempty directory after -o");
+                return 2;
+            }
+            try {
+                directory = Files.createDirectories(Path.of(outPath));
+            } catch (IOException | java.nio.file.InvalidPathException e) {
+                err.println("sirentide: cannot create output directory '" + outPath + "': " + e.getMessage());
+                return 2;
+            }
+        }
+
+        int exit = 0;
+        int index = 0;
+        for (var fence : page.fences()) {
+            index++;
+            String prefix = "sirentide: fence " + index + " (line " + fence.first() + "): ";
+            if (page.starts() != null) printFenceHash(page.raw(), page.starts(), fence, err, prefix);
+            Set<String> untypeset = new LinkedHashSet<>();
+            RenderResult result = renderFence(fence.body(page.lines()),
+                backend == null ? null : backend.recording(untypeset), options, err, prefix);
+            if (result == null) {
+                exit = Math.max(exit, 1);
+                continue;
+            }
+            boolean rejected = reportCaveats(result, untypeset, strict, err, prefix);
+            if (rejected) exit = Math.max(exit, 1);
+            if (directory != null) {
+                Path dest = directory.resolve(String.format(java.util.Locale.ROOT, "diagram-%03d.svg", index));
+                try {
+                    if (Files.exists(dest) && Files.isSameFile(source, dest)) {
+                        err.println(prefix + "refusing to replace the input file '" + source + "'");
+                        exit = 2;
+                        continue;
+                    }
+                } catch (IOException e) {
+                    err.println(prefix + "cannot check output '" + dest + "': " + e.getMessage());
+                    exit = 2;
+                    continue;
+                }
+                if (writeOutput(result.svg(), dest.toString(), out, err) != 0) {
+                    err.println(prefix + "could not write " + dest);
+                    exit = 2;
+                    continue;
+                }
+            }
+            String detail = result.diagnostics().detail();
+            if (untypeset.isEmpty() && (detail == null || detail.isBlank())) {
+                err.println(prefix + "rendered");
+            }
+        }
+        return exit;
     }
 
     /// Write a raw-DSL bake, or refuse it LOUDLY — the truthful render-check posture the

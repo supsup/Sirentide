@@ -118,16 +118,47 @@ class CliAllFencesTest {
         Path file = Files.write(tmp.resolve("bytes.md"), page);
         var result = run("render", file.toString(), "--all", "--source-hash");
         var expected = List.of(PIE, body, "");
+        var openers = List.of(1, 6, 10);
         int last = -1;
         for (int i = 0; i < expected.size(); i++) {
             String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(expected.get(i).getBytes(StandardCharsets.ISO_8859_1)));
-            int pos = result.err().indexOf("source sha256:" + hash);
+            String prefix = "sirentide: fence " + (i + 1) + " (line " + openers.get(i) + "): ";
+            int pos = result.err().indexOf(prefix + "source sha256:" + hash);
             assertTrue(pos > last, result.err());
-            assertTrue(result.err().substring(0, pos).contains("fence " + (i + 1) + " (line "), result.err());
             last = pos;
         }
         assertEquals(3, result.err().lines().filter(line -> line.contains("source sha256:")).count());
+    }
+
+    @Test
+    void aMathFailureDoesNotLeakIntoTheNextFence() throws Exception {
+        String math = "flowchart TD\n    A[\"bad $\\frac{a$\"] --> B[ok]";
+        var result = run("render", page(fence(math) + fence(PIE)), "--all", "--math",
+            "--lattex", CliRun.LATTEX_JAR.toString(), "--strict");
+        assertEquals(1, result.exitCode(), result.err());
+        assertTrue(result.err().contains("fence 1 (line 1): rendered, with caveats"), result.err());
+        assertTrue(result.err().contains("fence 2 (line 5): rendered"), result.err());
+        assertEquals(1, result.err().lines().filter(line -> line.contains("with caveats")).count());
+    }
+
+    @Test
+    void outputErrorsOutrankRenderFailuresAndDoNotSuppressLaterChecks() throws Exception {
+        String page = page(fence(BAD) + fence(FLOW) + fence(PIE));
+        Files.createDirectory(tmp.resolve("diagram-002.svg"));
+        var result = run("render", page, "--all", "-o", tmp.toString());
+        assertEquals(2, result.exitCode());
+        assertTrue(result.err().contains("fence 1 (line 1): diagram did not render"), result.err());
+        assertTrue(result.err().contains("fence 2 (line 4): could not write"), result.err());
+        assertTrue(Files.isRegularFile(tmp.resolve("diagram-003.svg")));
+    }
+
+    @Test
+    void numberedOutputsNeverReplaceTheMarkdownInput() throws Exception {
+        Path input = Files.writeString(tmp.resolve("diagram-001.svg"), fence(PIE));
+        var result = run("render", input.toString(), "--all", "-o", tmp.toString());
+        assertEquals(2, result.exitCode());
+        assertEquals(fence(PIE), Files.readString(input));
     }
 
     @Test
@@ -142,6 +173,9 @@ class CliAllFencesTest {
         assertEquals(2, png.exitCode());
         assertTrue(png.err().contains("--all"));
         assertEquals(2, run("render", page, "--all", "-o").exitCode());
+        assertEquals(2, run("render", page, "-o", "--all").exitCode());
+        assertEquals(2, run("render", page, "-o", "--strict", "--all").exitCode());
+        assertEquals(2, run("render", page, "--all", "-o", "-o").exitCode());
         assertEquals(2, run("render", page, "--all", "-o", page).exitCode());
         assertEquals(fence(PIE), Files.readString(Path.of(page)));
     }
