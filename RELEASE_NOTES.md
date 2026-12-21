@@ -21,8 +21,9 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
   meant as a node name: `status is ok`, `+ Add item` and `Is count <` used to draw and no longer
   do. To keep such a name, write it as a bracketed label: `n1[status is ok]`. Other multi-word
   node names are unchanged, for example `status report`, `x < y`, `Tax + fees` and `C++ build`,
-  and so is a node with its own label, such as `+ A[Start]`. A flowchart whose body is only such lines now has
-  no nodes, so it reports the emptied-flowchart `PARSE_ERROR` instead of `OK`. Not covered, and
+  and so is a node with its own label, such as `+ A[Start]`. A flowchart whose body is only lines
+  of those three forms now has no nodes, so it reports the emptied-flowchart `PARSE_ERROR` instead
+  of `OK`. Not covered, and
   still drawn as a node with no caveat: the same spellings inside an edge line (`+ A --> B`,
   `A --> B <`), a lone `>` or `-`, and `status A` followed by any other word.
 - *2026-12-08.* **State, sequence and flowchart labels (plan c892e2e5).**
