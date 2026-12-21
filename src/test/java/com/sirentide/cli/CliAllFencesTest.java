@@ -1,0 +1,148 @@
+package com.sirentide.cli;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import static com.sirentide.cli.CliRun.run;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class CliAllFencesTest {
+
+    private static final String PIE = "pie\n  \"A\" : 1";
+    private static final String FLOW = "flowchart TD\n    A[Start] --> B[End]";
+    private static final String BAD = "not-a-real-diagram-type";
+    private static final String CAVEAT = FLOW + "\n    mystyle A fill:#f00";
+
+    @TempDir Path tmp;
+
+    private static String fence(String body) {
+        return "```sirentide\n" + body + "\n```\n";
+    }
+
+    private String page(String markdown) throws Exception {
+        return Files.writeString(tmp.resolve("guide.md"), markdown).toString();
+    }
+
+    @Test
+    void aBrokenSecondDiagramFailsEvenWhenTheFirstPassesStrict() throws Exception {
+        String page = page("# Guide\n" + fence(PIE) + "\n" + fence("A[ -->"));
+        var first = run("render", page, "--strict");
+        assertEquals(0, first.exitCode(), first.err());
+        assertTrue(first.out().contains("<svg"));
+        var all = run("render", page, "--strict", "--all");
+        assertEquals(1, all.exitCode(), all.err());
+        assertEquals("", all.out());
+        assertTrue(all.err().contains("fence 1 (line 2)"), all.err());
+        assertTrue(all.err().contains("fence 2 (line 7)"), all.err());
+    }
+
+    @Test
+    void threeOutputsMatchIndependentRendersAndCheckOnlyNeverWritesStdout() throws Exception {
+        var bodies = List.of(PIE, FLOW, "pie\n  \"B\" : 2");
+        String page = page(fence(bodies.get(0)) + fence(bodies.get(1)) + fence(bodies.get(2)));
+        var check = run("render", page, "--all");
+        assertEquals(0, check.exitCode(), check.err());
+        assertEquals("", check.out());
+        assertEquals(3, check.err().lines().filter(line -> line.contains("fence ")).count());
+        Path output = tmp.resolve("images");
+        var result = run("render", page, "-o", output.toString(), "--all");
+        assertEquals(0, result.exitCode(), result.err());
+        assertEquals("", result.out());
+        try (var files = Files.list(output)) {
+            assertEquals(3, files.count());
+        }
+        for (int i = 0; i < bodies.size(); i++) {
+            var one = run("render", page(fence(bodies.get(i))));
+            assertEquals(0, one.exitCode(), one.err());
+            assertEquals(one.out(), Files.readString(output.resolve("diagram-00" + (i + 1) + ".svg")));
+        }
+    }
+
+    @Test
+    void failedFenceKeepsItsIndexAndLeavesExistingDestinationAlone() throws Exception {
+        String page = page(fence(FLOW) + fence(BAD) + fence(PIE));
+        Path failed = Files.writeString(tmp.resolve("diagram-002.svg"), "old");
+        var result = run("render", page, "--all", "-o", tmp.toString());
+        assertEquals(1, result.exitCode(), result.err());
+        assertTrue(result.err().contains("fence 2 (line 5): diagram did not render"), result.err());
+        assertTrue(result.err().contains("fence 3 (line 8)"), result.err());
+        assertEquals("old", Files.readString(failed));
+        assertTrue(Files.isRegularFile(tmp.resolve("diagram-001.svg")));
+        assertTrue(Files.isRegularFile(tmp.resolve("diagram-003.svg")));
+    }
+
+    @Test
+    void strictCaveatStillWritesItsArtifact() throws Exception {
+        String page = page(fence(PIE) + fence(CAVEAT));
+        var loose = run("render", page, "--all");
+        assertEquals(0, loose.exitCode(), loose.err());
+        var strict = run("render", page, "--all", "--strict", "-o", tmp.toString());
+        assertEquals(1, strict.exitCode(), strict.err());
+        assertTrue(strict.err().contains("fence 2 (line 5): rendered, with caveats"), strict.err());
+        assertTrue(strict.err().contains("--strict"));
+        assertTrue(Files.readString(tmp.resolve("diagram-002.svg")).contains("<svg"));
+    }
+
+    @Test
+    void onlyClosedTopLevelStaticFencesCount() throws Exception {
+        String nested = "~~~\n" + fence(BAD) + "~~~\n";
+        String tail = "```sirentide\n" + BAD;
+        String decoys = nested + "```sirentide-frames\nframes\n```\n";
+        Path dir = tmp.resolve("no-diagrams");
+        var none = run("render", page(decoys + tail), "--all", "--source-hash", "-o", dir.toString());
+        assertEquals(2, none.exitCode());
+        assertTrue(none.err().contains("no ```sirentide fence"), none.err());
+        assertFalse(none.err().contains("sha256:"));
+        assertFalse(Files.exists(dir));
+        var two = run("render", page(decoys + "````sirentide\n" + PIE + "\n```java\n" + fence(FLOW) + tail), "--all");
+        assertEquals(0, two.exitCode(), two.err());
+        assertTrue(two.err().contains("fence 1 (line 9)"), two.err());
+        assertTrue(two.err().contains("fence 2 (line 13)"), two.err());
+        assertFalse(two.err().contains("fence 3"));
+    }
+
+    @Test
+    void eachHashUsesItsOwnRawBodyIncludingCRAndMalformedUtf8() throws Exception {
+        // ISO-8859-1 deliberately emits invalid UTF-8 bytes before and inside the second body.
+        String body = "flowchart TD\r\n    A[caf\u00e9] --> B\r";
+        byte[] page = (fence(PIE) + "\u00e9\r\n```sirentide\r\n" + body + "\n```\r\n```sirentide\n```\n")
+            .getBytes(StandardCharsets.ISO_8859_1);
+        Path file = Files.write(tmp.resolve("bytes.md"), page);
+        var result = run("render", file.toString(), "--all", "--source-hash");
+        var expected = List.of(PIE, body, "");
+        int last = -1;
+        for (int i = 0; i < expected.size(); i++) {
+            String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(expected.get(i).getBytes(StandardCharsets.ISO_8859_1)));
+            int pos = result.err().indexOf("source sha256:" + hash);
+            assertTrue(pos > last, result.err());
+            assertTrue(result.err().substring(0, pos).contains("fence " + (i + 1) + " (line "), result.err());
+            last = pos;
+        }
+        assertEquals(3, result.err().lines().filter(line -> line.contains("source sha256:")).count());
+    }
+
+    @Test
+    void incompatibleRoutesFailBeforeLoadingBackendsOrWritingFiles() throws Exception {
+        String page = page(fence(PIE));
+        for (String source : List.of("-", "--batch")) {
+            var bad = run("render", source, "--all");
+            assertEquals(2, bad.exitCode());
+            assertTrue(bad.err().contains("--all"), bad.err());
+        }
+        var png = run("render", page, "--all", "--png", "foo.png", "--brewshot", "missing.jar");
+        assertEquals(2, png.exitCode());
+        assertTrue(png.err().contains("--all"));
+        assertEquals(2, run("render", page, "--all", "-o").exitCode());
+        assertEquals(2, run("render", page, "--all", "-o", page).exitCode());
+        assertEquals(fence(PIE), Files.readString(Path.of(page)));
+    }
+}
