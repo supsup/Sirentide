@@ -8,6 +8,13 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
 
 ## Unreleased
 
+- *2026-12-21.* **Category xychart labels are plain decimals (plan 7c22510a).** The y ticks and the
+  bar value labels of a category chart printed Java's E-notation below 0.001 and, for a fraction,
+  from 10000000 up: `2.0E-4` is now `0.0002`, and `1.23456785E7` is now `12345678.5`. This covers
+  magnitudes from 1e-12 up to 2^63; beyond them the scientific form stays (`1.0E20`), because plain
+  digits would be longer than the chart. When a tick is below 0.001 or at least 10000000, the left
+  margin grows to fit its label, so whole-number ticks such as `20000000` no longer start off the
+  canvas. A chart with no such tick or value is unchanged.
 - *2026-12-08.* **State, sequence and flowchart labels (plan c892e2e5).**
   Explicit `state Open : waits for a reply` puts the description below the name inside the
   same box. `state "Ready" as Open` sets the display name while transitions keep using
