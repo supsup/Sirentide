@@ -1,5 +1,6 @@
 package com.sirentide.cli;
 
+import com.sirentide.parse.DslParser;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -129,6 +130,39 @@ class CliAllFencesTest {
             last = pos;
         }
         assertEquals(3, result.err().lines().filter(line -> line.contains("source sha256:")).count());
+    }
+
+    @Test
+    void strictLintOnALaterFenceDoesNotChangeSvgOrStopHashReporting() throws Exception {
+        String collision = "quadrantChart\n    title Q\n    Alpha point: [0.30, 0.60]\n    Beta point: [0.33, 0.61]";
+        var one = run("render", page(fence(collision)), "--strict");
+        assertEquals(0, one.exitCode(), one.err());
+        String page = page(fence(PIE) + fence(collision) + fence(FLOW));
+        var result = run("render", page, "--all", "--lint-overlap", "--strict", "--source-hash",
+            "-o", tmp.toString());
+        assertEquals(1, result.exitCode(), result.err());
+        assertTrue(result.err().contains("fence 2 (line 5): rendered, with caveats — text overlap:"), result.err());
+        assertEquals(3, result.err().lines().filter(line -> line.contains("source sha256:")).count());
+        assertTrue(result.err().contains("fence 3 (line 11): rendered"), result.err());
+        assertEquals(one.out(), Files.readString(tmp.resolve("diagram-002.svg")));
+    }
+
+    @Test
+    void anOversizeDiagramFailsAloneButAnOversizeFileStopsBeforeWriting() throws Exception {
+        String body = "pie\n" + "x".repeat(DslParser.MAX_SOURCE_BYTES + 1);
+        var one = run("render", page(fence(body) + fence(PIE)), "--all", "-o", tmp.toString());
+        assertEquals(1, one.exitCode(), one.err());
+        assertTrue(one.err().contains("fence 1 (line 1): diagram did not render"), one.err());
+        assertFalse(Files.exists(tmp.resolve("diagram-001.svg")));
+        assertTrue(Files.isRegularFile(tmp.resolve("diagram-002.svg")));
+
+        Path dir = tmp.resolve("over-cap");
+        String file = page(fence(PIE) + "x".repeat(Main.MAX_MARKDOWN_BYTES));
+        var whole = run("render", file, "--all", "--source-hash", "-o", dir.toString());
+        assertEquals(2, whole.exitCode(), whole.err());
+        assertTrue(whole.err().contains("markdown cap"));
+        assertFalse(whole.err().contains("sha256:"));
+        assertFalse(Files.exists(dir));
     }
 
     @Test
