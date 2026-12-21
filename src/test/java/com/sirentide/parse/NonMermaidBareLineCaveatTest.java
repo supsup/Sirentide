@@ -151,7 +151,10 @@ class NonMermaidBareLineCaveatTest {
 
     @Test
     void anOperatorGluedToANameIsNotALoneOperator() {
-        // equals, not startsWith / endsWith.
+        // equals, not startsWith / endsWith. Two tokens each: a single glued token (`+B`) returns at
+        // the size guard, so on its own it cannot tell the two apart.
+        assertStaysANode("+B side");
+        assertStaysANode("side A<");
         assertStaysANode("+B");
         assertStaysANode("A<");
     }
