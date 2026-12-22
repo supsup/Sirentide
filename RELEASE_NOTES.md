@@ -28,6 +28,11 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
   Sequence activation sigils that agree with the rendered implicit bars pass strict rendering.
   An unsupported sequence frame keeps its own closing marker and reports the line where it was opened.
 
+- *2026-12-21.* **PNG screenshot paths (plan d5dc670b).**
+  `render --png` now requires a path ending in `.png` (any case). This prevents BrewShot from
+  selecting PDF or JPEG output by filename. A different suffix gives exit 2 before any SVG
+  or screenshot is written.
+
 ## **0.6.0** — IN PROGRESS
 
 Development after the immutable 0.5.0 release belongs to the 0.6.0 line. No

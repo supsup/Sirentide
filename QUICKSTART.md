@@ -163,6 +163,10 @@ The exit code tells you what `/docs` would do with the page:
   `--math` or `--png` without a usable jar, `--batch` with no source on stdin, a failed write
   to stdout, and a BrewShot failure under `--png` (that one after the SVG has been written).
 
+For a screenshot alongside the SVG, run `sirentide render first.md -o out.svg --png preview.png`
+with `SIRENTIDE_BREWSHOT_JAR` set. The screenshot path must end in `.png` (any case). A different
+suffix gives exit `2` before Sirentide writes either file.
+
 Without `--strict`, a caveat goes to stderr and the exit stays `0`, because the bake really
 happens and really serves that SVG.
 
