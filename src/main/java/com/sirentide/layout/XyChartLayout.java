@@ -7,6 +7,7 @@ import com.sirentide.font.EmittedText;
 import com.sirentide.font.FontMetrics;
 import com.sirentide.ir.Slice;
 import com.sirentide.ir.XyChart;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -119,6 +120,8 @@ public final class XyChartLayout {
         // silently blanked an all-negative chart). `project(v, plotBottom, plotTop)` maps the domain
         // min to the plot bottom and the max to the top, so higher values sit higher.
         AxisScale axis = new AxisScale(Math.min(0, chart.minValue()), Math.max(0, chart.maxValue()));
+        plotLeft = leftMargin(axis);
+        plotW = plotRight - plotLeft;
         double baselineY = axis.project(0, plotBottom, plotTop);
 
         // y-axis (full height) + the zero baseline as the x-axis (which may sit mid-plot for
@@ -253,6 +256,8 @@ public final class XyChartLayout {
             double pad = span > 0 ? 0.05 * span : Math.max(1.0, 0.5 * Math.abs(lo));
             axis = new AxisScale(lo - pad, hi + pad);
         }
+        plotLeft = keyShift + leftMargin(axis);
+        plotW = plotRight - plotLeft;
         double baselineY = grouped ? axis.project(0, plotBottom, plotTop) : plotBottom;
 
         // y-axis (full height) + the baseline x-axis.
@@ -672,9 +677,30 @@ public final class XyChartLayout {
         return new Group(assigner.assign(SirentideRole.AXIS, id), List.<Shape>of(line));
     }
 
+    /// The left margin of a CATEGORY chart: {@link #ML}, or wider when a tick label needs it. It
+    /// widens only when some tick is outside `[1e-3, 1e7)`, the magnitudes whose plain digits are long
+    /// (`0.000000000002`, `20000000`), so a chart of ordinary values keeps the fixed margin and its
+    /// exact bytes. The numeric-x layout has its own rule for the same purpose.
+    private static double leftMargin(AxisScale axis) {
+        double widest = 0;
+        boolean longDigits = false;
+        for (double tick : axis.ticks()) {
+            double a = Math.abs(tick);
+            longDigits |= a != 0 && (a < 1e-3 || a >= 1e7);
+            widest = Math.max(widest, FONT.runWidth(num(tick), LABEL_SIZE - 2));
+        }
+        return longDigits ? Math.max(ML, widest + 10) : ML;
+    }
+
+    /// A category chart's tick or value label (plan 7c22510a): plain decimal digits, never E-notation,
+    /// for zero and every magnitude in `[1e-12, 2^63)`. Outside that band the label is Double.toString's
+    /// form (`1.0E20`, `2.0E-15`): plain digits there run to hundreds of characters, and the numeric
+    /// axes refuse such values for the same reason. Whole values go through the shared 2^63 guard, so
+    /// none is printed through a saturating cast.
     private static String num(double v) {
-        // The shared 2^63 guard keeps whole values in long digits below that magnitude and uses
-        // Double.toString at or beyond it, avoiding a saturating cast. Fractional labels stay as-is.
-        return v == Math.rint(v) ? NumberFormat.wholeUpToLong(v) : Double.toString(v);
+        if (v == Math.rint(v)) {
+            return NumberFormat.wholeUpToLong(v);
+        }
+        return Math.abs(v) >= 1e-12 ? NumericAxis.plain(BigDecimal.valueOf(v)) : Double.toString(v);
     }
 }
