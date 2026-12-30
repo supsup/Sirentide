@@ -22,6 +22,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /// CLI entry: two shapes atop the same bake.
@@ -73,7 +74,7 @@ public final class Main {
         Flags:
           -o PATH          write the SVG here instead of stdout (atomic replace)
           --png PATH       ALSO screenshot the baked SVG to a PNG, for a local file:// review
-                           artifact in one step instead of a second manual pass
+                           artifact. PATH must end in .png (case-insensitive).
           --brewshot PATH  the BrewShot jar --png shells out to; or set SIRENTIDE_BREWSHOT_JAR.
                            Sirentide does NOT bundle it -- same posture as the math backend, the
                            host supplies the tool -- so --png without it is a loud usage error,
@@ -254,6 +255,12 @@ public final class Main {
             err.println("sirentide: --png needs the BrewShot jar: pass --brewshot PATH or set "
                 + BREWSHOT_JAR_ENV + ". Sirentide does not bundle it -- same posture as the math"
                 + " backend, the host supplies the tool.");
+            return 2;
+        }
+        // BrewShot selects its encoder by extension. Reject a format mismatch before writing the SVG.
+        if (pngPath != null && !pngPath.toLowerCase(Locale.ROOT).endsWith(".png")) {
+            err.print(USAGE);
+            err.println("sirentide: --png path must end in .png (case-insensitive)");
             return 2;
         }
         LatteXBackend backend = null;
