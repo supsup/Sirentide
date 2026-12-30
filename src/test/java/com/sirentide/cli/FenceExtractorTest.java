@@ -4,6 +4,7 @@ import static com.sirentide.cli.FenceExtractor.extractFirstSirentideFence;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /// CROSS-REPOSITORY CONTRACT FIXTURE (review sirentide/471 B2). `FenceExtractor` must behave
@@ -63,7 +64,50 @@ class FenceExtractorTest {
             ```
             """;
         assertEquals("pie\n  \"First\" : 1", extractFirstSirentideFence(md),
-            "only the FIRST captured fence is returned (the bake renders all; this verb checks one)");
+            "the default CLI and the folder worker take only the first complete fence");
+    }
+
+    @Test
+    void aCloserWithAnInfoStringIsConsumedOnceAndTheScanResumesOnTheFollowingLine() {
+        String opener = "```sirentide";
+        // Lines 3 and 6 close the first diagram and a pass-over region respectively.
+        String md = String.join("\n", opener, "one", opener, "ignored", "```", opener, opener, "two", "```");
+        String[] lines = md.split("\n", -1);
+        var scan = FenceExtractor.scan(lines, true);
+        assertEquals(List.of(new FenceExtractor.Fence(1, 2), new FenceExtractor.Fence(7, 8)), scan.fences());
+        assertEquals(0, scan.unclosedLine());
+        assertEquals("one", extractFirstSirentideFence(md));
+        var first = FenceExtractor.scan(lines, false);
+        assertEquals(List.of(new FenceExtractor.Fence(1, 2)), first.fences());
+        assertEquals(0, first.unclosedLine());
+    }
+
+    @Test
+    void onlyTheFullScanReportsAnUnclosedTopLevelOpenerAtEof() {
+        String md = "~~~\r\n```sirentide\r\n~~~\r\n```sirentide\r\none\r\n```java\r\n   ````sirentide";
+        String[] lines = md.split("\n", -1);
+        var scan = FenceExtractor.scan(lines, true);
+        assertEquals(List.of(new FenceExtractor.Fence(4, 5)), scan.fences());
+        assertEquals("one\r", scan.fences().getFirst().body(lines));
+        assertEquals(7, scan.unclosedLine());
+        assertEquals("one\r", extractFirstSirentideFence(md));
+        assertEquals(0, FenceExtractor.scan(lines, false).unclosedLine());
+        assertEquals(0, FenceExtractor.scan(new String[]{"```sirentide"}, false).unclosedLine());
+    }
+
+    @Test
+    void anEmptyBodyAndBlankLinesKeepTheirDistinctLineRanges() {
+        for (String eol : List.of("\n", "\r\n")) {
+            String md = String.join(eol, "```sirentide", "```", "```sirentide", "", "```", "```sirentide", "", "", "```");
+            String[] lines = md.split("\n", -1);
+            var scan = FenceExtractor.scan(lines, true);
+            assertEquals(List.of(new FenceExtractor.Fence(1, 1), new FenceExtractor.Fence(3, 4),
+                new FenceExtractor.Fence(6, 8)), scan.fences());
+            String blank = eol.equals("\n") ? "" : "\r";
+            assertEquals(List.of("", blank, blank + "\n" + blank),
+                scan.fences().stream().map(fence -> fence.body(lines)).toList());
+            assertEquals(0, scan.unclosedLine());
+        }
     }
 
     @Test

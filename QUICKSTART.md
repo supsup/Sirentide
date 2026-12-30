@@ -170,28 +170,47 @@ suffix gives exit `2` before Sirentide writes either file.
 Without `--strict`, a caveat goes to stderr and the exit stays `0`, because the bake really
 happens and really serves that SVG.
 
-**Check every diagram on one page.** Use `--all` to check all complete top-level
-static Sirentide fences in document order. Each report on stderr gives the fence number
-and opening line, both starting at 1. The command leaves stdout empty. Try the commands
-below on `first.md` after adding two more diagrams in separate fences.
+**Check every diagram on one page.** Add two more diagrams to `first.md` in separate
+fences. The first command checks all three. The second also saves their SVGs.
 
 ```bash
 sirentide render first.md --all --strict
 sirentide render first.md --all -o diagrams/
 ```
 
-The second command creates the directory if needed. If fence 2 fails to render,
-fences 1 and 3 can still produce `diagram-001.svg` and `diagram-003.svg`. Each file
-is replaced atomically. An older `diagram-002.svg` stays untouched, so use a fresh
-directory when collecting artifacts. A strict caveat still produces an SVG.
+`--all` checks complete top-level static Sirentide fences in order. It skips nested
+examples and frame decks. Reports go to stderr and stdout stays empty. In
+`fence 2 (line 15)`, line 15 is the Markdown opener. A caveat at `line 3` in that
+report refers to the third line **inside** the fence, Markdown line 18. Indented
+lines continue the report. All numbers start at 1.
 
-Exit `1` means at least one diagram failed or strict mode rejected a caveat.
-Exit `2` takes precedence for usage errors, a page with no captured fences or an I/O
-failure, including a failed or interrupted write to stderr.
-The scanner skips nested examples, frame decks and unclosed tails. With
-`--source-hash`, each report starts with the hash of that fence's original body bytes.
-Drop only the LF that terminates the last body line. If that line was blank,
-the preceding LF is still part of the hash.
+If the last static fence never closes, `--all` names its opening line once. Stafficy
+keeps that text on the page. The incomplete fence gets no number, hash or SVG.
+When scanning a diagram, a backtick fence line closes it even if the line looks
+like another opener. Scanning resumes on the following line.
+
+- A warning about an unclosed fence leaves the result for completed diagrams
+  unchanged by default. The first-fence command still stops at its first match.
+- Exit `1` means a diagram failed to render or `--strict` rejected a caveat or
+  an unclosed fence. A diagram with a caveat still produces its requested SVG.
+- Exit `2` takes precedence for usage or I/O errors, including lost or interrupted
+  reports, or if no complete fence was found. In that last case an unclosed
+  opener appears in the same diagnostic.
+
+With `--all`, `-o` names a **directory**. Even `-o out.svg` creates a directory
+called `out.svg` if it does not exist. An existing regular file there gives exit `2`.
+Filenames follow positions on the page. If fence 2 cannot render, fences 1 and 3
+can still produce `diagram-001.svg` and `diagram-003.svg`. Any old `diagram-002.svg`
+stays in place. If you remove the third fence and rerun successfully, the previous
+`diagram-003.svg` also stays.
+Use a fresh directory when collecting artifacts.
+
+`--source-hash` prints the hash before each completed fence's other diagnostics,
+even if the diagram fails. A failure to read the page or set up the output
+directory stops the check before any hashes. Hash the original body bytes,
+including any CR characters. Exclude the LF immediately before the closer.
+A closer right after the opener and a single blank LF line both hash as empty
+input. Two blank LF lines hash as one LF.
 
 The word `--all` is reserved anywhere after `render`. To use it as a filename or
 directory, write `./--all`. With `--all`, use the same `./` prefix for any
@@ -214,11 +233,11 @@ usage error, so it exits `2`); in short:
 | `-o PATH` | write one SVG to `PATH`, or use `PATH` as a directory with `--all`. Unavailable with `--batch` |
 | `--png PATH` | also screenshot a single SVG to a PNG through BrewShot. Unavailable with `--batch` or `--all` |
 | `--brewshot PATH` | the BrewShot jar `--png` uses (or `SIRENTIDE_BREWSHOT_JAR`); not bundled, so `--png` without it is a usage error |
-| `--strict` | any caveat fails the run with exit `1` (the SVG is still written) |
+| `--strict` | fail on caveats and, with `--all`, an unclosed final fence. Keep requested SVGs for rendered diagrams |
 | `--math` | typeset `$…$` label runs with LatteX (see the note above) |
 | `--lattex PATH` | the LatteX jar `--math` loads (or `SIRENTIDE_LATTEX_JAR`) |
 | `--lint-overlap` | also report text that overlaps text in another element, as a caveat |
-| `--source-hash` | also print the SHA-256 of the raw source bytes to stderr; output and exit unchanged |
+| `--source-hash` | also print the SHA-256 of the raw source bytes to stderr. Under `--all` a failed report gives exit `2` |
 
 Each SVG write is **atomic**. The CLI writes a temporary sibling and moves it into place.
 If the filesystem cannot replace a file atomically, the CLI leaves the destination untouched
@@ -399,9 +418,8 @@ sirentide: diagram did not render — The label node:A contains unsupported mark
 
 Exit `1`, nothing written.
 
-**Sequence lines that vanish without a word.** This is the one to remember, because nothing
-reports it. The sequence parser reads messages, notes, `alt`/`loop`/`par` frames and
-`create`/`destroy`; a line it does not read is skipped:
+**A sequence can render with caveats.** Read the report as well as the picture.
+Here, `participant Client` registers the first actor. The login introduces `Auth`.
 
 ```
 sequence
@@ -414,10 +432,11 @@ note over Cache : never mentioned in a message
 Auth -->> Client : ok
 ```
 
-This exits `0`, even under `--strict`, and draws only the three messages. The `participant`
-line, the `opt` frame and the note over `Cache` (an actor no message names) are absent. The
-dropped-statement caveat exists for flowcharts only, so **`--strict` cannot see this**; the only
-check is to look at the picture or read the SVG's `<desc>`, which lists what was drawn.
+All three messages appear, including the self-call that mints a refresh token.
+The report identifies two problems. Line 4 uses an unsupported `opt` frame, so
+the drawing loses the condition around that call. The note on line 7 names
+`Cache`, an unknown actor, and is omitted. The default command exits `0`.
+With `--strict` the same SVG is produced and the command exits `1`.
 
 ## 6. Why it's safe to inline
 

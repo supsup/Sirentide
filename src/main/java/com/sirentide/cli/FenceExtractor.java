@@ -37,7 +37,7 @@ import java.util.List;
 ///   token only, so ```` ```java ```` closes a sirentide fence); a `~~~` line is body.
 /// - Body lines are joined with `\n`, verbatim (never stripped).
 /// - The default render stops at the first complete fence. With `--all` the scanner continues
-///   on the line after each closer. An unclosed tail contributes no diagram.
+///   on the line after each closer. An unclosed tail contributes only its opener line.
 final class FenceExtractor {
 
     private FenceExtractor() {}
@@ -46,13 +46,14 @@ final class FenceExtractor {
     /// mirrors `SirentideDiagramConverter.SIRENTIDE_INFO`.
     private static final String SIRENTIDE_INFO = "sirentide";
 
+    /// The folder worker calls this method directly for the first complete body.
     /// Returns the body of the first ```` ```sirentide ```` fence the Stafficy bake would capture
     /// in `markdown`, or `null` if the bake would capture none (no fence, nested-only fences, or
     /// an unclosed fence — see class doc).
     static String extractFirstSirentideFence(String markdown) {
         if (markdown == null) return null;
         String[] lines = markdown.split("\n", -1);
-        List<Fence> fences = scan(lines, false);
+        List<Fence> fences = scan(lines, false).fences();
         return fences.isEmpty() ? null : fences.getFirst().body(lines);
     }
 
@@ -64,7 +65,10 @@ final class FenceExtractor {
         }
     }
 
-    static List<Fence> scan(String[] lines, boolean all) {
+    /// Only a full scan reports an unclosed static fence. Zero means no warning.
+    record Scan(List<Fence> fences, int unclosedLine) {}
+
+    static Scan scan(String[] lines, boolean all) {
         List<Fence> fences = new ArrayList<>();
 
         // A NON-sirentide fence we are passing over (```java, bare ```, ~~~) — converter parity.
@@ -83,8 +87,8 @@ final class FenceExtractor {
                 // The sirentide fence opened with backticks, so any backtick fence line closes it.
                 if ("```".equals(fence)) {
                     fences.add(new Fence(bodyStart, i));
-                    if (!all) break;
                     capturing = false;
+                    if (!all) break;
                 }
                 continue;
             }
@@ -110,7 +114,7 @@ final class FenceExtractor {
             }
             // Ordinary non-fence line at top level: nothing to do.
         }
-        return fences;
+        return new Scan(fences, all && capturing ? bodyStart : 0);
     }
 
     /// The info-string of a backtick fence opener — the text after the run of backticks, trimmed

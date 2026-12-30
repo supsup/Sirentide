@@ -78,10 +78,11 @@ public final class Main {
 
         Flags:
           --all            check every static Sirentide fence in a Markdown file, in order.
-                           Report each fence number and opening line on stderr. No stdout.
-                           With -o DIR, write diagram-001.svg, diagram-002.svg, etc. A failed
-                           render leaves its destination untouched. Check the exit status.
-                           Incompatible with stdin, --batch and --png.
+                           Report completed fences on stderr. Leave stdout empty.
+                           Warn about an unclosed final fence. It gets no number, hash or file.
+                           With -o DIR, write diagram-001.svg, diagram-002.svg, etc. Old files
+                           can remain if a render fails or the page shrinks. Use a fresh DIR.
+                           Supports --math and --strict. Incompatible with stdin, --batch and --png.
           -o PATH          write the SVG here instead of stdout (atomic replace), or name the
                            output directory with --all
           --png PATH       ALSO screenshot the baked SVG to a PNG, for a local file:// review
@@ -99,9 +100,9 @@ public final class Main {
                            A render can succeed and still carry a caveat; it goes to stderr,
                            naming it, and the exit stays 0 by default, because the
                            bake really happens and really serves that SVG. CI is
-                           where nobody reads stderr, so an unattended caller opts in here. The
-                           SVG is still written -- it is exactly what /docs would serve, and a
-                           rejected gate is worth inspecting.
+                           where nobody reads stderr, so an unattended caller opts in here.
+                           You still get the rendered SVG if you requested output. With --all,
+                           an unclosed final fence also fails the strict check.
           --math           typeset $...$ label runs with LatteX instead of baking them as raw text.
                            The LatteX jar is located at run time (--lattex PATH or
                            SIRENTIDE_LATTEX_JAR), never bundled; --math without it, or with a jar
@@ -116,12 +117,14 @@ public final class Main {
                            lint caveat. Text is checked against text only, so an edge label on
                            its own stroke is never a finding; typeset math is not checked.
           --source-hash    ALSO print the SHA-256 of the RAW source bytes to stderr, as
-                           `sirentide: source sha256:<64 lowercase hex>`. The SVG, -o file and
-                           exit code are unchanged. See "Source hash" below for the exact bytes.
+                           `sirentide: source sha256:<64 lowercase hex>`. Under --all a failed
+                           report gives exit 2. See "Source hash" below for the exact bytes.
 
-        With --all, each source hash and diagnostic identifies the fence and its opening line.
-        Checking continues after a broken diagram. Exit 1 if any render fails or --strict rejects
-        a caveat. A usage error, an output error or no complete fences gives exit 2.
+        With --all, each completed fence report gives its number and Markdown opening line.
+        Both start at 1. Indented details continue that report. Line numbers in the details
+        count from the first line inside the fence. Checking continues after a broken diagram.
+        Exit 1 for a failed render or a strict failure. A usage error, I/O error or absence of
+        complete fences takes precedence and gives exit 2.
 
         --batch: a source is everything up to a NUL byte (a trailing NUL ends the last source; it
         does not start an empty one). Each record is the SVG `render -` would print for that source
@@ -134,10 +137,9 @@ public final class Main {
         other diagnostics -- `sirentide: source sha256:<hex>`, or under --batch
         `sirentide: record N: source sha256:<hex>`. With --all the format is
         `sirentide: fence N (line L): source sha256:<hex>`. N and L start at 1.
-        The hash identifies the input, so it prints even for a broken diagram. It never changes
-        stdout, the -o file, the exit code, or --strict. What is hashed is the raw bytes as
-        received, never a decoded or normalized copy: CRLF, a BOM and invalid UTF-8 all count, so
-        a CRLF copy and an LF copy of one diagram hash differently.
+        A broken diagram still gets a hash. Successful reporting leaves stdout, the -o file,
+        the exit code and strict checks unchanged. The hash uses the original bytes. CRLF,
+        a BOM and invalid UTF-8 all count when present in the source being hashed.
           render -      every byte read from stdin:  sha256sum < diagram.dsl
                         (or: printf 'pie\\n  "A" : 1\\n' | sha256sum)
           --batch       record N's bytes, between its NULs (the NULs are not hashed); a blank
@@ -145,9 +147,10 @@ public final class Main {
           render f.md   the fence body as the file holds it: the lines after the opener up to
                         the closer, each with any CR it ends in, joined by LF, WITHOUT the LF
                         that ends the last body line. Keep earlier LFs even at the end.
-                        A LF LF before the closer hashes as A LF. Run sha256sum on those bytes.
-        No line prints when there is no source to identify: a usage error, no fence, or an
-        unreadable or over-cap .md. A stdin over the source cap prints
+                        A LF LF before the closer hashes as A LF. One blank LF line hashes as
+                        empty input. Two hash as one LF. Run sha256sum on those bytes.
+        No hash prints for a usage error, no complete fence, an unreadable or over-cap .md
+        or a failure to set up the --all output directory. A stdin over the source cap prints
         `sirentide: source sha256: unavailable ...` rather than the digest of a prefix.
 
         Provenance: the baked SVG carries no renderer, revision or source attribute. Which
@@ -365,19 +368,24 @@ public final class Main {
                 }
 
                 String[] lines = markdown.split("\n", -1);
-                List<FenceExtractor.Fence> fences = FenceExtractor.scan(lines, all);
-                if (fences.isEmpty()) {
+                var scan = FenceExtractor.scan(lines, all);
+                if (scan.fences().isEmpty()) {
+                    if (scan.unclosedLine() > 0) {
+                        err.println("sirentide: no ```sirentide fence closed in '" + source + "'"
+                            + " (unclosed sirentide fence at line " + scan.unclosedLine() + ")");
+                        return 2;
+                    }
                     err.println("sirentide: no ```sirentide fence found in '" + source + "'"
                         + " (a fence nested inside another fence is not captured — matching the /docs bake)");
                     return 2;
                 }
                 int[] starts = sourceHash ? byteLineStarts(markdownBytes, lines.length) : null;
                 if (all) {
-                    return renderAll(new MarkdownPage(lines, markdownBytes, starts, fences),
+                    return renderAll(new MarkdownPage(lines, markdownBytes, starts, scan),
                         Path.of(source), outPath, strict, backend, options, err);
                 }
 
-                var first = fences.getFirst();
+                var first = scan.fences().getFirst();
                 if (sourceHash) printFenceHash(markdownBytes, starts, first, err, CAVEAT_PREFIX);
                 RenderResult result = renderFence(first.body(lines), renderer, options, err, CAVEAT_PREFIX);
                 if (result == null) return 1;
@@ -683,10 +691,31 @@ public final class Main {
         return result;
     }
 
-    private record MarkdownPage(String[] lines, byte[] raw, int[] starts, List<FenceExtractor.Fence> fences) {}
+    private record MarkdownPage(String[] lines, byte[] raw, int[] starts, FenceExtractor.Scan scan) {}
 
     private static int renderAll(MarkdownPage page, Path source, String outPath, boolean strict,
                                  LatteXBackend backend, RenderOptions options, PrintStream err) {
+        int exit = renderCompleted(page, source, outPath, strict, backend, options, err);
+        // PrintStream can signal an interrupted write solely by interrupting this thread.
+        // Preserve it across both the tail warning and the final flush in checkError().
+        Thread writer = Thread.currentThread();
+        boolean interrupted = writer.isInterrupted();
+
+        // A tail has no ordinal, body hash or output. Report it even if directory setup failed.
+        int line = page.scan().unclosedLine();
+        if (line > 0) {
+            err.println("sirentide: unclosed sirentide fence at line " + line
+                + ". Stafficy keeps the source text and renders no diagram for this fence.");
+            if (strict) exit = Math.max(exit, 1);
+        }
+        interrupted |= writer.isInterrupted();
+        boolean failed = err.checkError();
+        if (interrupted && !writer.isInterrupted()) writer.interrupt();
+        return failed || writer.isInterrupted() ? 2 : exit;
+    }
+
+    private static int renderCompleted(MarkdownPage page, Path source, String outPath, boolean strict,
+                                       LatteXBackend backend, RenderOptions options, PrintStream err) {
         Path directory = null;
         if (outPath != null) {
             if (outPath.isBlank()) {
@@ -703,7 +732,7 @@ public final class Main {
 
         int exit = 0;
         int index = 0;
-        for (var fence : page.fences()) {
+        for (var fence : page.scan().fences()) {
             index++;
             String prefix = "sirentide: fence " + index + " (line " + fence.first() + "): ";
             if (page.starts() != null) printFenceHash(page.raw(), page.starts(), fence, err, prefix);
@@ -739,13 +768,7 @@ public final class Main {
                 err.println(prefix + "rendered");
             }
         }
-        // PrintStream can signal an interrupted write solely by interrupting this
-        // thread. Preserve that signal across checkError(), which also flushes.
-        Thread writer = Thread.currentThread();
-        boolean interrupted = writer.isInterrupted();
-        boolean failed = err.checkError();
-        if (interrupted && !writer.isInterrupted()) writer.interrupt();
-        return failed || writer.isInterrupted() ? 2 : exit;
+        return exit;
     }
 
     /// Write a raw-DSL bake, or refuse it LOUDLY — the truthful render-check posture the
