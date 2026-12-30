@@ -8,8 +8,13 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
 
 ## Unreleased
 
+- *2026-12-30.* **Find an unclosed final fence (plan 76915a68).**
+  `sirentide render page.md --all` now reports the line where the incomplete
+  diagram starts. Completed diagrams keep their numbers and outputs. Add `--strict`
+  to fail the check on this warning. No complete fence still means exit `2`.
+
 - *2026-12-21.* **Check every diagram on a Markdown page (plan 76915a68).**
-  `sirentide render page.md --all` checks each static Sirentide fence and reports its
+  `sirentide render page.md --all` checks each complete static Sirentide fence and reports its
   number and opening line. A failed diagram sets a failing exit code and checking continues.
   Add `-o images/` to save numbered SVGs. The default render still checks the first fence.
 
