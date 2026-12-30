@@ -3,6 +3,7 @@ package com.sirentide.cli;
 import com.sirentide.api.Sirentide;
 import com.sirentide.math.LatteXMathFragmentRenderer;
 import com.sirentide.parse.DslParser;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
@@ -12,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.FutureTask;
@@ -424,35 +426,57 @@ class CliAllFencesTest {
 
     @Test
     void interruptedReportOutranksSuccess() throws Exception {
-        checkInterruptedReport(PIE, 0, InterruptPoint.FIRST_WRITE);
+        checkInterruptedReport(fence(PIE), 0, InterruptPoint.FIRST_WRITE);
     }
 
     @Test
     void interruptedReportOutranksStrictFailure() throws Exception {
-        checkInterruptedReport(CAVEAT, 1, InterruptPoint.FIRST_WRITE);
+        checkInterruptedReport(fence(CAVEAT), 1, InterruptPoint.FIRST_WRITE);
     }
 
     @Test
     void interruptionDuringTheFinalFlushAlsoFailsTheCheck() throws Exception {
-        checkInterruptedReport(PIE, 0, InterruptPoint.FINAL_FLUSH);
+        checkInterruptedReport(fence(PIE), 0, InterruptPoint.FINAL_FLUSH);
     }
 
     @Test
     void interruptionWhileWritingOnlyTheTailWarningFailsTheCheck() throws Exception {
-        checkInterruptedReport(PIE, 1, InterruptPoint.TAIL_WARNING);
+        checkInterruptedReport(fence(PIE) + TAIL, 1, InterruptPoint.TAIL_WARNING);
     }
 
     @Test
     void printingTheTailWarningCannotHideAnEarlierInterruptedWrite() throws Exception {
-        checkInterruptedReport(PIE, 1, InterruptPoint.BEFORE_TAIL);
+        checkInterruptedReport(fence(PIE) + TAIL, 1, InterruptPoint.BETWEEN_LINES);
     }
 
-    private enum InterruptPoint { FIRST_WRITE, BEFORE_TAIL, TAIL_WARNING, FINAL_FLUSH }
+    @Test
+    void aSecondDiagramCannotHideAnInterruptedFirstReport() throws Exception {
+        checkInterruptedReport(fence(PIE) + fence(FLOW), 0, InterruptPoint.BETWEEN_LINES);
+    }
 
-    private void checkInterruptedReport(String body, int normalExit, InterruptPoint point) throws Exception {
-        boolean withTail = point == InterruptPoint.BEFORE_TAIL || point == InterruptPoint.TAIL_WARNING;
+    @Test
+    void aRenderReportCannotHideAnInterruptedHash() throws Exception {
+        checkInterruptedReport(fence(PIE), 0, InterruptPoint.BETWEEN_LINES, "--source-hash");
+    }
+
+    @Test
+    void aCaveatExplanationCannotHideItsInterruptedFirstLine() throws Exception {
+        checkInterruptedReport(fence(CAVEAT), 1, InterruptPoint.BETWEEN_LINES);
+    }
+
+    @Test
+    void aLaterSuccessCannotHideAnInterruptedFailureReport() throws Exception {
+        checkInterruptedReport(fence(BAD) + fence(PIE), 1, InterruptPoint.BETWEEN_LINES);
+    }
+
+    private enum InterruptPoint { FIRST_WRITE, BETWEEN_LINES, TAIL_WARNING, FINAL_FLUSH }
+
+    private void checkInterruptedReport(String markdown, int normalExit, InterruptPoint point,
+                                        String... options) throws Exception {
         boolean interruptOnFlush = point == InterruptPoint.FINAL_FLUSH;
-        String[] args = {"render", page(fence(body) + (withTail ? TAIL : "")), "--all", "--strict"};
+        var command = new ArrayList<>(List.of("render", page(markdown), "--all", "--strict"));
+        command.addAll(List.of(options));
+        String[] args = command.toArray(String[]::new);
         var healthy = run(args);
         assertEquals(normalExit, healthy.exitCode(), healthy.err());
         assertFalse(healthy.err().isEmpty());
@@ -462,13 +486,13 @@ class CliAllFencesTest {
         var task = new FutureTask<Void>(() -> {
             var sink = new OutputStream() {
                 int attempts;
-                int accepted;
+                final ByteArrayOutputStream accepted = new ByteArrayOutputStream();
                 boolean firstLine;
                 boolean consumed;
 
                 @Override public void write(int b) throws IOException {
                     attempts++;
-                    if (point == InterruptPoint.BEFORE_TAIL) {
+                    if (point == InterruptPoint.BETWEEN_LINES) {
                         if (!firstLine && b == '\n') {
                             firstLine = true;
                             throw new InterruptedIOException("lost first newline");
@@ -479,7 +503,7 @@ class CliAllFencesTest {
                     if (point == InterruptPoint.FIRST_WRITE || (point == InterruptPoint.TAIL_WARNING && firstLine)) {
                         throw new InterruptedIOException("lost diagnostic");
                     }
-                    accepted++;
+                    accepted.write(b);
                     if (b == '\n') firstLine = true;
                 }
 
@@ -491,17 +515,19 @@ class CliAllFencesTest {
                  var err = new PrintStream(sink, false, StandardCharsets.UTF_8)) {
                 int code = Main.run(args, InputStream.nullInputStream(), out, err);
                 assertTrue(sink.attempts > 0);
-                if (point == InterruptPoint.BEFORE_TAIL) {
+                if (point == InterruptPoint.BETWEEN_LINES) {
                     assertTrue(sink.consumed);
-                    assertEquals(sink.attempts - 1, sink.accepted);
+                    assertEquals(sink.attempts - 1, sink.accepted.size());
+                    // Only the first newline was lost. Every later report still reached the stream.
+                    assertEquals(healthy.err().replaceFirst("\n", ""), sink.accepted.toString(StandardCharsets.UTF_8));
                 } else if (point == InterruptPoint.TAIL_WARNING) {
-                    assertTrue(sink.firstLine && sink.accepted < sink.attempts);
+                    assertTrue(sink.firstLine && sink.accepted.size() < sink.attempts);
                 } else {
-                    assertEquals(interruptOnFlush ? sink.attempts : 0, sink.accepted);
+                    assertEquals(interruptOnFlush ? sink.attempts : 0, sink.accepted.size());
                 }
+                assertEquals(2, code);
                 assertTrue(Thread.currentThread().isInterrupted());
                 assertFalse(err.checkError());
-                assertEquals(2, code);
             }
             return null;
         });
