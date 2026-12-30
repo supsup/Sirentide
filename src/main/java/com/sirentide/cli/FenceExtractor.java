@@ -1,8 +1,10 @@
 package com.sirentide.cli;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
-/// Pulls the first top-level ```` ```sirentide ```` fenced code block's body out of a markdown
+/// Pulls top-level ```` ```sirentide ```` fenced code blocks out of a markdown
 /// document, for the `sirentide render <file.md>` verb.
 ///
 /// **BAKE-PARITY CONTRACT (review sirentide/471 B2).** This class is a line-for-line behavioral
@@ -34,10 +36,8 @@ import java.util.List;
 /// - While capturing, ANY backtick fence line closes the capture (the converter checks the fence
 ///   token only, so ```` ```java ```` closes a sirentide fence); a `~~~` line is body.
 /// - Body lines are joined with `\n`, verbatim (never stripped).
-/// - Only the FIRST captured fence is returned (the converter renders every fence; this verb
-///   checks one — plan 6eb098d6 slice A scopes the check to the first fence in the file).
-/// - An opener with no closing line before EOF is `null` — the converter flushes an unclosed
-///   capture verbatim (renders nothing), so "unclosed" and "no fence" are the same answer here.
+/// - The default render stops at the first complete fence. With `--all` the scanner continues
+///   on the line after each closer. An unclosed tail contributes no diagram.
 final class FenceExtractor {
 
     private FenceExtractor() {}
@@ -50,24 +50,22 @@ final class FenceExtractor {
     /// in `markdown`, or `null` if the bake would capture none (no fence, nested-only fences, or
     /// an unclosed fence — see class doc).
     static String extractFirstSirentideFence(String markdown) {
-        int[] range = firstSirentideFenceLines(markdown);
-        if (range == null) {
-            return null;
-        }
+        if (markdown == null) return null;
         String[] lines = markdown.split("\n", -1);
-        return String.join("\n", List.of(lines).subList(range[0], range[1]));
+        List<Fence> fences = scan(lines, false);
+        return fences.isEmpty() ? null : fences.getFirst().body(lines);
     }
 
-    /// Where {@link #extractFirstSirentideFence} finds its body: `{first, endExclusive}` indices into
-    /// `markdown.split("\n", -1)`, or `null` exactly when that method returns `null`. The body is
-    /// lines `first .. endExclusive-1` joined with `\n`. Exposed so `--source-hash` can slice the SAME
-    /// lines out of the file's raw bytes (split on the 0x0A byte), rather than hashing a re-encoding
-    /// of the decoded body, which differs from the file wherever the file is not valid UTF-8.
-    static int[] firstSirentideFenceLines(String markdown) {
-        if (markdown == null || markdown.isEmpty()) {
-            return null;
+    /// The zero-based index of the first body line is also the one-based opening line number.
+    /// Rendering and raw-byte hashing share this half-open range, even for an empty body.
+    record Fence(int first, int endExclusive) {
+        String body(String[] lines) {
+            return String.join("\n", Arrays.asList(lines).subList(first, endExclusive));
         }
-        String[] lines = markdown.split("\n", -1);
+    }
+
+    static List<Fence> scan(String[] lines, boolean all) {
+        List<Fence> fences = new ArrayList<>();
 
         // A NON-sirentide fence we are passing over (```java, bare ```, ~~~) — converter parity.
         boolean inFence = false;
@@ -84,7 +82,9 @@ final class FenceExtractor {
             if (capturing) {
                 // The sirentide fence opened with backticks, so any backtick fence line closes it.
                 if ("```".equals(fence)) {
-                    return new int[] {bodyStart, i};
+                    fences.add(new Fence(bodyStart, i));
+                    if (!all) break;
+                    capturing = false;
                 }
                 continue;
             }
@@ -110,9 +110,7 @@ final class FenceExtractor {
             }
             // Ordinary non-fence line at top level: nothing to do.
         }
-        // Opening never found, or found but never closed (the converter flushes an unclosed
-        // capture verbatim — it renders nothing, so the render-check answer is "no fence").
-        return null;
+        return fences;
     }
 
     /// The info-string of a backtick fence opener — the text after the run of backticks, trimmed

@@ -8,6 +8,11 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
 
 ## Unreleased
 
+- *2026-12-21.* **Check every diagram on a Markdown page (plan 76915a68).**
+  `sirentide render page.md --all` checks each static Sirentide fence and reports its
+  number and opening line. A failed diagram sets a failing exit code and checking continues.
+  Add `-o images/` to save numbered SVGs. The default render still checks the first fence.
+
 - *2026-12-21.* **Category xychart labels are plain decimals (plan 7c22510a).** The y ticks and the
   bar value labels of a category chart printed Java's E-notation below 0.001 and, for a fraction,
   from 10000000 up: `2.0E-4` is now `0.0002`, and `1.23456785E7` is now `12345678.5`. This covers

@@ -214,8 +214,10 @@ remain read-only.
 
 Outside Docker, `./gradlew jar` builds `build/libs/sirentide-<version>.jar`, a runnable jar:
 `java -jar build/libs/sirentide-<version>.jar render page.md -o out.svg`. It renders raw DSL from
-stdin, the first fence of a Markdown page, or many sources in one JVM with `--batch`, and can
-typeset math (`--math`), screenshot to PNG (`--png`) and fail on any caveat (`--strict`). Every
+stdin, the first fence of a Markdown page, or many sources in one JVM with `--batch`. Run
+`sirentide render page.md --all --strict` to check every static Sirentide fence, including
+diagrams after the first failure. Add `-o images/` for a numbered SVG per rendered fence.
+Single renders support math (`--math`), PNG screenshots (`--png`) and strict checks. Every
 form, flag and exit code is in [QUICKSTART.md section 3](QUICKSTART.md#3-from-the-command-line).
 
 **JDK security note (November 2026).** [CVE-2026-114938](https://nvd.nist.gov/vuln/detail/CVE-2026-114938)
