@@ -187,9 +187,15 @@ directory when collecting artifacts. A strict caveat still produces an SVG.
 
 Exit `1` means at least one diagram failed or strict mode rejected a caveat.
 Exit `2` takes precedence for usage errors, a page with no captured fences or an I/O
-failure, including a failed write to stderr.
+failure, including a failed or interrupted write to stderr.
 The scanner skips nested examples, frame decks and unclosed tails. With
 `--source-hash`, each report starts with the hash of that fence's original body bytes.
+Drop only the LF that terminates the last body line. If that line was blank,
+the preceding LF is still part of the hash.
+
+The word `--all` is reserved anywhere after `render`. To use it as a filename or
+directory, write `./--all`. With `--all`, use the same `./` prefix for any
+relative option value starting with `--` or equal to `-o`.
 
 **Every form and flag.** `sirentide --help` prints the full text to stderr (it is treated as a
 usage error, so it exits `2`); in short:

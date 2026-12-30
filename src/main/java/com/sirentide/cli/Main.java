@@ -144,8 +144,8 @@ public final class Main {
                         record hashes the empty input (e3b0c442...b855)
           render f.md   the fence body as the file holds it: the lines after the opener up to
                         the closer, each with any CR it ends in, joined by LF, WITHOUT the LF
-                        that ends the last body line. To recompute, copy those bytes to a file
-                        with no final newline and run sha256sum on it.
+                        that ends the last body line. Keep earlier LFs even at the end.
+                        A LF LF before the closer hashes as A LF. Run sha256sum on those bytes.
         No line prints when there is no source to identify: a usage error, no fence, or an
         unreadable or over-cap .md. A stdin over the source cap prints
         `sirentide: source sha256: unavailable ...` rather than the digest of a prefix.
@@ -194,9 +194,8 @@ public final class Main {
             err.println("sirentide: 'render' needs a file path (or '-' for stdin)");
             return 2;
         }
-        // Flag loop, replacing the old exact-arity check. The two shapes that check accepted --
-        // `render <file>` and `render <file> -o OUT` -- still parse identically; anything it
-        // rejected still exits 2 with the same message, which is what the arity tests pin.
+        // Reserve --all even in a value position so "-o --all" reports the missing
+        // directory in either flag order. A literal path can be spelled ./--all.
         String outPath = null;
         String pngPath = null;
         boolean strictFailed = false;
@@ -740,9 +739,13 @@ public final class Main {
                 err.println(prefix + "rendered");
             }
         }
-        // The report is the only output in check mode. PrintStream records failed
-        // writes internally, including a final flush failure.
-        return err.checkError() ? 2 : exit;
+        // PrintStream can signal an interrupted write solely by interrupting this
+        // thread. Preserve that signal across checkError(), which also flushes.
+        Thread writer = Thread.currentThread();
+        boolean interrupted = writer.isInterrupted();
+        boolean failed = err.checkError();
+        if (interrupted && !writer.isInterrupted()) writer.interrupt();
+        return failed || writer.isInterrupted() ? 2 : exit;
     }
 
     /// Write a raw-DSL bake, or refuse it LOUDLY — the truthful render-check posture the
