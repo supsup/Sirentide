@@ -151,8 +151,14 @@ class CliAllFencesTest {
             var first = run("render", file, "--strict", "--source-hash");
             assertEquals(0, first.exitCode(), first.err());
             assertEquals(List.of("sirentide: " + digest(firstBody)), first.err().lines().toList());
-            Path dir = tmp.resolve(eol.equals("\n") ? "out.svg" : "windows");
+            Path parent = tmp.resolve(eol.equals("\n") ? "lf" : "crlf");
             for (boolean strict : List.of(false, true)) {
+                Path dir = parent.resolve(strict ? "strict" : "out.svg");
+                Path stale = dir.resolve("diagram-003.svg");
+                if (strict) {
+                    Files.createDirectories(dir);
+                    Files.writeString(stale, "old third diagram");
+                }
                 var result = strict
                     ? run("render", file, "--all", "--source-hash", "--strict", "-o", dir.toString())
                     : run("render", file, "--all", "--source-hash", "-o", dir.toString());
@@ -166,13 +172,8 @@ class CliAllFencesTest {
                     warning(17)), result.err().lines().toList());
                 assertEquals(first.out(), Files.readString(dir.resolve("diagram-001.svg")));
                 assertTrue(Files.readString(dir.resolve("diagram-002.svg")).contains("<svg"));
-                Path stale = dir.resolve("diagram-003.svg");
-                if (strict) {
-                    assertEquals("old third diagram", Files.readString(stale));
-                } else {
-                    assertFalse(Files.exists(stale));
-                    Files.writeString(stale, "old third diagram");
-                }
+                if (strict) assertEquals("old third diagram", Files.readString(stale));
+                else assertFalse(Files.exists(stale));
             }
         }
     }
@@ -295,7 +296,7 @@ class CliAllFencesTest {
     }
 
     @Test
-    void quickstartSequenceReportsBothCaveatsAndStillDrawsTheSelfCall() throws Exception {
+    void quickstartSequenceReportsBothCaveatsAndDescribesAllThreeMessages() throws Exception {
         String sequence = """
             sequence
             participant Client
@@ -400,6 +401,7 @@ class CliAllFencesTest {
         assertTrue(result.err().contains("fence 1 (line 1): rendered, with caveats"), result.err());
         assertTrue(result.err().contains("fence 2 (line 5): rendered"), result.err());
         assertEquals(1, result.err().lines().filter(line -> line.contains("with caveats")).count());
+        assertFalse(result.err().lines().anyMatch("sirentide: fence 1 (line 1): rendered"::equals));
     }
 
     @Test
@@ -440,12 +442,17 @@ class CliAllFencesTest {
         checkInterruptedReport(PIE, 1, InterruptPoint.TAIL_WARNING);
     }
 
-    private enum InterruptPoint { FIRST_WRITE, TAIL_WARNING, FINAL_FLUSH }
+    @Test
+    void printingTheTailWarningCannotHideAnEarlierInterruptedWrite() throws Exception {
+        checkInterruptedReport(PIE, 1, InterruptPoint.BEFORE_TAIL);
+    }
+
+    private enum InterruptPoint { FIRST_WRITE, BEFORE_TAIL, TAIL_WARNING, FINAL_FLUSH }
 
     private void checkInterruptedReport(String body, int normalExit, InterruptPoint point) throws Exception {
-        boolean tailOnly = point == InterruptPoint.TAIL_WARNING;
+        boolean withTail = point == InterruptPoint.BEFORE_TAIL || point == InterruptPoint.TAIL_WARNING;
         boolean interruptOnFlush = point == InterruptPoint.FINAL_FLUSH;
-        String[] args = {"render", page(fence(body) + (tailOnly ? TAIL : "")), "--all", "--strict"};
+        String[] args = {"render", page(fence(body) + (withTail ? TAIL : "")), "--all", "--strict"};
         var healthy = run(args);
         assertEquals(normalExit, healthy.exitCode(), healthy.err());
         assertFalse(healthy.err().isEmpty());
@@ -457,10 +464,19 @@ class CliAllFencesTest {
                 int attempts;
                 int accepted;
                 boolean firstLine;
+                boolean consumed;
 
                 @Override public void write(int b) throws IOException {
                     attempts++;
-                    if (!interruptOnFlush && (!tailOnly || firstLine)) {
+                    if (point == InterruptPoint.BEFORE_TAIL) {
+                        if (!firstLine && b == '\n') {
+                            firstLine = true;
+                            throw new InterruptedIOException("lost first newline");
+                        }
+                        // A later successful write can consume the thread's interrupt flag.
+                        if (firstLine && Thread.interrupted()) consumed = true;
+                    }
+                    if (point == InterruptPoint.FIRST_WRITE || (point == InterruptPoint.TAIL_WARNING && firstLine)) {
                         throw new InterruptedIOException("lost diagnostic");
                     }
                     accepted++;
@@ -475,7 +491,10 @@ class CliAllFencesTest {
                  var err = new PrintStream(sink, false, StandardCharsets.UTF_8)) {
                 int code = Main.run(args, InputStream.nullInputStream(), out, err);
                 assertTrue(sink.attempts > 0);
-                if (tailOnly) {
+                if (point == InterruptPoint.BEFORE_TAIL) {
+                    assertTrue(sink.consumed);
+                    assertEquals(sink.attempts - 1, sink.accepted);
+                } else if (point == InterruptPoint.TAIL_WARNING) {
                     assertTrue(sink.firstLine && sink.accepted < sink.attempts);
                 } else {
                     assertEquals(interruptOnFlush ? sink.attempts : 0, sink.accepted);
