@@ -333,7 +333,7 @@ public final class Main {
                         err.println(CAVEAT_PREFIX + SOURCE_HASH_LABEL + " unavailable -- stdin is larger than the "
                             + DslParser.MAX_SOURCE_BYTES + "-byte source cap and was not read in full");
                     } else {
-                        printSourceHash(sha256Hex(rawBytes), err, CAVEAT_PREFIX);
+                        printSourceHash(sha256Hex(rawBytes), err::println, CAVEAT_PREFIX);
                     }
                 }
                 RenderResult rawResult = tryRenderWithDiagnostics(
@@ -348,7 +348,7 @@ public final class Main {
                 // flag meant different things on the two sources. Fixpoint's showcase audit (sirentide/1118)
                 // hit it as an xychart losing 15 of 25 axis labels with exit 0. Both arms now share
                 // {@link #reportCaveats}, so the equivalence is a property of the code, as with the refusal.
-                strictFailed = reportCaveats(rawResult, untypeset, strict, err, CAVEAT_PREFIX);
+                strictFailed = reportCaveats(rawResult, untypeset, strict, err::println, CAVEAT_PREFIX);
             } else {
 
                 String markdown;
@@ -386,11 +386,11 @@ public final class Main {
                 }
 
                 var first = scan.fences().getFirst();
-                if (sourceHash) printFenceHash(markdownBytes, starts, first, err, CAVEAT_PREFIX);
-                RenderResult result = renderFence(first.body(lines), renderer, options, err, CAVEAT_PREFIX);
+                if (sourceHash) printFenceHash(markdownBytes, starts, first, err::println, CAVEAT_PREFIX);
+                RenderResult result = renderFence(first.body(lines), renderer, options, err::println, CAVEAT_PREFIX);
                 if (result == null) return 1;
                 svg = result.svg();
-                strictFailed = reportCaveats(result, untypeset, strict, err, CAVEAT_PREFIX);
+                strictFailed = reportCaveats(result, untypeset, strict, err::println, CAVEAT_PREFIX);
             }
 
             // THE ONE WRITE TAIL, reached by both arms. Its ordering guarantee is the reason writePng
@@ -500,7 +500,7 @@ public final class Main {
             String recordPrefix = "sirentide: record " + record + ": ";
             if (sourceHash) {
                 printSourceHash(HexFormat.of().formatHex(
-                    oversized ? overflow.digest() : sha256().digest(buf.toByteArray())), err, recordPrefix);
+                    oversized ? overflow.digest() : sha256().digest(buf.toByteArray())), err::println, recordPrefix);
             }
             String body;
             if (oversized) {
@@ -520,7 +520,7 @@ public final class Main {
                     anyFailed = true;
                 } else {
                     body = result.svg();
-                    if (reportCaveats(result, untypeset, strict, err, recordPrefix)) {
+                    if (reportCaveats(result, untypeset, strict, err::println, recordPrefix)) {
                         anyFailed = true;
                     }
                 }
@@ -628,11 +628,16 @@ public final class Main {
         return in.readNBytes(DslParser.MAX_SOURCE_BYTES + 1);
     }
 
+    @FunctionalInterface
+    private interface Diagnostic {
+        void println(String line);
+    }
+
     /// The label of the `--source-hash` stderr line, after the arm's prefix.
     static final String SOURCE_HASH_LABEL = "source sha256:";
 
     /// `--source-hash` (ruling sirentide/1129): one STDERR line. Nothing is ever added to the SVG.
-    private static void printSourceHash(String hex, PrintStream err, String prefix) {
+    private static void printSourceHash(String hex, Diagnostic err, String prefix) {
         err.println(prefix + SOURCE_HASH_LABEL + hex);
     }
 
@@ -663,7 +668,7 @@ public final class Main {
     }
 
     private static void printFenceHash(byte[] raw, int[] starts, FenceExtractor.Fence fence,
-                                       PrintStream err, String prefix) {
+                                       Diagnostic err, String prefix) {
         if (starts.length == 0) {
             err.println(prefix + SOURCE_HASH_LABEL
                 + " unavailable -- the fence body could not be located in the file's bytes");
@@ -680,7 +685,7 @@ public final class Main {
     /// The bake keeps the original fence on failure. Both Markdown modes must withhold the
     /// inert SVG in that case, including when the renderer throws (review sirentide/471 B3).
     private static RenderResult renderFence(String body, MathFragmentRenderer renderer,
-                                             RenderOptions options, PrintStream err, String prefix) {
+                                             RenderOptions options, Diagnostic err, String prefix) {
         RenderResult result = tryRenderWithDiagnostics(body, renderer, options);
         if (result == null || result.diagnostics().outcome() != Outcome.OK || result.svg() == null) {
             String reason = result == null ? "renderer failure" : result.diagnostics().message();
@@ -693,29 +698,47 @@ public final class Main {
 
     private record MarkdownPage(String[] lines, byte[] raw, int[] starts, FenceExtractor.Scan scan) {}
 
+    // PrintStream can signal an interrupted write solely by interrupting the writer.
+    // Record that signal after each line, before another diagnostic or flush can consume it.
+    private static final class FenceReport implements Diagnostic {
+        private final PrintStream stream;
+        private boolean interrupted;
+
+        FenceReport(PrintStream stream) {
+            this.stream = stream;
+        }
+
+        @Override public void println(String line) {
+            stream.println(line);
+            interrupted |= Thread.currentThread().isInterrupted();
+        }
+
+        int finish(int exit) {
+            Thread writer = Thread.currentThread();
+            interrupted |= writer.isInterrupted();
+            boolean failed = stream.checkError();
+            if (interrupted && !writer.isInterrupted()) writer.interrupt();
+            return failed || writer.isInterrupted() ? 2 : exit;
+        }
+    }
+
     private static int renderAll(MarkdownPage page, Path source, String outPath, boolean strict,
                                  LatteXBackend backend, RenderOptions options, PrintStream err) {
-        int exit = renderCompleted(page, source, outPath, strict, backend, options, err);
-        // PrintStream can signal an interrupted write solely by interrupting this thread.
-        // Preserve it across both the tail warning and the final flush in checkError().
-        Thread writer = Thread.currentThread();
-        boolean interrupted = writer.isInterrupted();
+        var report = new FenceReport(err);
+        int exit = renderCompleted(page, source, outPath, strict, backend, options, report);
 
         // A tail has no ordinal, body hash or output. Report it even if directory setup failed.
         int line = page.scan().unclosedLine();
         if (line > 0) {
-            err.println("sirentide: unclosed sirentide fence at line " + line
+            report.println("sirentide: unclosed sirentide fence at line " + line
                 + ". Stafficy keeps the source text and renders no diagram for this fence.");
             if (strict) exit = Math.max(exit, 1);
         }
-        interrupted |= writer.isInterrupted();
-        boolean failed = err.checkError();
-        if (interrupted && !writer.isInterrupted()) writer.interrupt();
-        return failed || writer.isInterrupted() ? 2 : exit;
+        return report.finish(exit);
     }
 
     private static int renderCompleted(MarkdownPage page, Path source, String outPath, boolean strict,
-                                       LatteXBackend backend, RenderOptions options, PrintStream err) {
+                                       LatteXBackend backend, RenderOptions options, Diagnostic err) {
         Path directory = null;
         if (outPath != null) {
             if (outPath.isBlank()) {
@@ -825,7 +848,7 @@ public final class Main {
     /// arm — there the artifact would have been a lie about what /docs serves, here it is exactly
     /// what /docs serves and the caller wants to inspect what its gate rejected.
     private static boolean reportCaveats(RenderResult result, Set<String> untypeset, boolean strict,
-                                         PrintStream err, String prefix) {
+                                         Diagnostic err, String prefix) {
         boolean dropped = false;
         String caveat = result.diagnostics().detail();
         if (caveat != null && !caveat.isBlank()) {
@@ -946,10 +969,10 @@ public final class Main {
             }
             return 0;
         }
-        return writeFile(svg, outPath, err, CAVEAT_PREFIX, mover);
+        return writeFile(svg, outPath, err::println, CAVEAT_PREFIX, mover);
     }
 
-    private static int writeFile(String svg, String outPath, PrintStream err, String prefix, Mover mover) {
+    private static int writeFile(String svg, String outPath, Diagnostic err, String prefix, Mover mover) {
         Path dest = Path.of(outPath);
         if (Files.isDirectory(dest, LinkOption.NOFOLLOW_LINKS)) {
             err.println(prefix + "cannot write '" + outPath + "': is a directory");
