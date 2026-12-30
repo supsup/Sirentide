@@ -3,6 +3,7 @@ package com.sirentide.cli;
 import com.sirentide.parse.DslParser;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -11,6 +12,8 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -118,12 +121,13 @@ class CliAllFencesTest {
     void eachHashUsesItsOwnRawBodyIncludingCRAndMalformedUtf8() throws Exception {
         // ISO-8859-1 deliberately emits invalid UTF-8 bytes before and inside the second body.
         String body = "flowchart TD\r\n    A[caf\u00e9] --> B\r";
-        byte[] page = (fence(PIE) + "\u00e9\r\n```sirentide\r\n" + body + "\n```\r\n```sirentide\n```\n")
+        byte[] page = (fence(PIE) + "\u00e9\r\n```sirentide\r\n" + body + "\n```\r\n```sirentide\n```\n"
+            + fence(PIE + "\n"))
             .getBytes(StandardCharsets.ISO_8859_1);
         Path file = Files.write(tmp.resolve("bytes.md"), page);
         var result = run("render", file.toString(), "--all", "--source-hash");
-        var expected = List.of(PIE, body, "");
-        var openers = List.of(1, 6, 10);
+        var expected = List.of(PIE, body, "", PIE + "\n");
+        var openers = List.of(1, 6, 10, 12);
         int last = -1;
         for (int i = 0; i < expected.size(); i++) {
             String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
@@ -133,7 +137,7 @@ class CliAllFencesTest {
             assertTrue(pos > last, result.err());
             last = pos;
         }
-        assertEquals(3, result.err().lines().filter(line -> line.contains("source sha256:")).count());
+        assertEquals(expected.size(), result.err().lines().filter(line -> line.contains("source sha256:")).count());
     }
 
     @Test
@@ -199,6 +203,63 @@ class CliAllFencesTest {
     }
 
     @Test
+    void interruptedReportOutranksSuccess() throws Exception {
+        checkInterruptedReport(PIE, 0, false);
+    }
+
+    @Test
+    void interruptedReportOutranksStrictFailure() throws Exception {
+        checkInterruptedReport(CAVEAT, 1, false);
+    }
+
+    @Test
+    void interruptionDuringTheFinalFlushAlsoFailsTheCheck() throws Exception {
+        checkInterruptedReport(PIE, 0, true);
+    }
+
+    private void checkInterruptedReport(String body, int normalExit, boolean interruptOnFlush) throws Exception {
+        String[] args = {"render", page(fence(body)), "--all", "--strict"};
+        var healthy = run(args);
+        assertEquals(normalExit, healthy.exitCode(), healthy.err());
+        assertFalse(healthy.err().isEmpty());
+
+        // A real PrintStream sets the writer's interrupt flag on InterruptedIOException.
+        // Keep that flag off the JUnit thread and propagate any assertion via get().
+        var task = new FutureTask<Void>(() -> {
+            var sink = new OutputStream() {
+                int attempts;
+                int accepted;
+
+                @Override public void write(int b) throws IOException {
+                    attempts++;
+                    if (!interruptOnFlush) throw new InterruptedIOException("lost diagnostic");
+                    accepted++;
+                }
+
+                @Override public void flush() {
+                    if (interruptOnFlush) Thread.currentThread().interrupt();
+                }
+            };
+            try (var out = new PrintStream(OutputStream.nullOutputStream());
+                 var err = new PrintStream(sink, false, StandardCharsets.UTF_8)) {
+                int code = Main.run(args, InputStream.nullInputStream(), out, err);
+                assertTrue(sink.attempts > 0);
+                assertEquals(interruptOnFlush ? sink.attempts : 0, sink.accepted);
+                assertTrue(Thread.currentThread().isInterrupted());
+                assertFalse(err.checkError());
+                assertEquals(2, code);
+            }
+            return null;
+        });
+        Thread.ofPlatform().daemon().start(task);
+        try {
+            task.get(10, TimeUnit.SECONDS);
+        } finally {
+            task.cancel(true);
+        }
+    }
+
+    @Test
     void outputErrorsOutrankRenderFailuresAndDoNotSuppressLaterChecks() throws Exception {
         String page = page(fence(BAD) + fence(FLOW) + fence(PIE));
         Files.createDirectory(tmp.resolve("diagram-002.svg"));
@@ -228,9 +289,19 @@ class CliAllFencesTest {
             assertEquals(2, bad.exitCode());
             assertTrue(bad.err().contains("--all"), bad.err());
         }
-        var png = run("render", page, "--all", "--png", "foo.png", "--brewshot", "missing.jar");
-        assertEquals(2, png.exitCode());
-        assertTrue(png.err().contains("--all"));
+        for (String name : List.of("foo.png", "wrong.pdf")) {
+            Path output = tmp.resolve(name);
+            String missing = tmp.resolve("absent.jar").toString();
+            var png = name.endsWith(".png")
+                ? run("render", page, "--all", "--png", output.toString(), "--brewshot", missing)
+                : run("render", page, "--all", "--png", output.toString(), "--math",
+                    "--brewshot", missing, "--lattex", "");
+            assertEquals(2, png.exitCode());
+            assertEquals("", png.out());
+            assertEquals(List.of("sirentide: use render <file.md> --all without --batch, stdin or --png"),
+                png.err().lines().toList());
+            assertFalse(Files.exists(output));
+        }
         assertEquals(2, run("render", page, "--all", "-o").exitCode());
         assertEquals(2, run("render", page, "-o", "--all").exitCode());
         assertEquals(2, run("render", page, "-o", "--strict", "--all").exitCode());
