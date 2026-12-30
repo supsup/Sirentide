@@ -1,5 +1,7 @@
 package com.sirentide.cli;
 
+import com.sirentide.api.Sirentide;
+import com.sirentide.math.LatteXMathFragmentRenderer;
 import com.sirentide.parse.DslParser;
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static com.sirentide.cli.CliRun.run;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CliAllFencesTest {
@@ -99,22 +102,238 @@ class CliAllFencesTest {
         assertTrue(Files.readString(tmp.resolve("diagram-002.svg")).contains("<svg"));
     }
 
+    private static final String DECOYS =
+        "~~~\n" + fence(BAD) + "~~~\n```sirentide-frames\nframes\n```\n";
+    private static final String TAIL = "```sirentide\n" + BAD;
+
+    private static String warning(int line) {
+        return "sirentide: unclosed sirentide fence at line " + line
+            + ". Stafficy keeps the source text and renders no diagram for this fence.";
+    }
+
+    private static String digest(String body) throws Exception {
+        byte[] bytes = body.getBytes(StandardCharsets.ISO_8859_1);
+        return "source sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
     @Test
     void onlyClosedTopLevelStaticFencesCount() throws Exception {
-        String nested = "~~~\n" + fence(BAD) + "~~~\n";
-        String tail = "```sirentide\n" + BAD;
-        String decoys = nested + "```sirentide-frames\nframes\n```\n";
         Path dir = tmp.resolve("no-diagrams");
-        var none = run("render", page(decoys + tail), "--all", "--source-hash", "-o", dir.toString());
-        assertEquals(2, none.exitCode());
-        assertTrue(none.err().contains("no ```sirentide fence"), none.err());
-        assertFalse(none.err().contains("sha256:"));
-        assertFalse(Files.exists(dir));
-        var two = run("render", page(decoys + "````sirentide\n" + PIE + "\n```java\n" + fence(FLOW) + tail), "--all");
-        assertEquals(0, two.exitCode(), two.err());
-        assertTrue(two.err().contains("fence 1 (line 9)"), two.err());
-        assertTrue(two.err().contains("fence 2 (line 13)"), two.err());
-        assertFalse(two.err().contains("fence 3"));
+        for (String suffix : List.of("", "~~~\n" + TAIL, "```sirentide-frames\nframes")) {
+            var decoy = run("render", page(DECOYS + suffix), "--all", "--source-hash", "-o", dir.toString());
+            assertEquals(2, decoy.exitCode());
+            assertTrue(decoy.err().contains("no ```sirentide fence"), decoy.err());
+            assertFalse(decoy.err().contains("unclosed"), decoy.err());
+            assertFalse(decoy.err().contains("sha256:"));
+            assertFalse(Files.exists(dir));
+        }
+        for (String suffix : List.of(TAIL, "```sirentide", "    ````sirentide\r\n")) {
+            String file = page(DECOYS + suffix);
+            var none = run("render", file, "--all", "--source-hash", "-o", dir.toString());
+            assertEquals(2, none.exitCode());
+            assertEquals("", none.out());
+            assertEquals(List.of("sirentide: no ```sirentide fence closed in '" + file + "'"
+                + " (unclosed sirentide fence at line 9)"), none.err().lines().toList());
+            assertFalse(Files.exists(dir));
+            var first = run("render", file, "--strict");
+            assertEquals(2, first.exitCode());
+            assertFalse(first.err().contains("unclosed"), first.err());
+        }
+    }
+
+    @Test
+    void incompleteTailHasOneWarningAndNoOrdinalOrArtifact() throws Exception {
+        String complete = DECOYS + "````sirentide\n" + PIE + "\n```java\n" + fence(FLOW);
+        for (String eol : List.of("\n", "\r\n")) {
+            String file = page((complete + TAIL).replace("\n", eol));
+            String firstBody = PIE.replace("\n", eol) + (eol.equals("\n") ? "" : "\r");
+            String secondBody = FLOW.replace("\n", eol) + (eol.equals("\n") ? "" : "\r");
+            var first = run("render", file, "--strict", "--source-hash");
+            assertEquals(0, first.exitCode(), first.err());
+            assertEquals(List.of("sirentide: " + digest(firstBody)), first.err().lines().toList());
+            Path dir = tmp.resolve(eol.equals("\n") ? "out.svg" : "windows");
+            for (boolean strict : List.of(false, true)) {
+                var result = strict
+                    ? run("render", file, "--all", "--source-hash", "--strict", "-o", dir.toString())
+                    : run("render", file, "--all", "--source-hash", "-o", dir.toString());
+                assertEquals(strict ? 1 : 0, result.exitCode(), result.err());
+                assertEquals("", result.out());
+                assertEquals(List.of(
+                    "sirentide: fence 1 (line 9): " + digest(firstBody),
+                    "sirentide: fence 1 (line 9): rendered",
+                    "sirentide: fence 2 (line 13): " + digest(secondBody),
+                    "sirentide: fence 2 (line 13): rendered",
+                    warning(17)), result.err().lines().toList());
+                assertEquals(first.out(), Files.readString(dir.resolve("diagram-001.svg")));
+                assertTrue(Files.readString(dir.resolve("diagram-002.svg")).contains("<svg"));
+                Path stale = dir.resolve("diagram-003.svg");
+                if (strict) {
+                    assertEquals("old third diagram", Files.readString(stale));
+                } else {
+                    assertFalse(Files.exists(stale));
+                    Files.writeString(stale, "old third diagram");
+                }
+            }
+        }
+    }
+
+    @Test
+    void oneGoodFenceAndATailPreserveTheFirstOnlyRenderAndReportExitPriority() throws Exception {
+        var baseline = run("render", page(fence(PIE)), "--strict");
+        assertEquals(0, baseline.exitCode(), baseline.err());
+        String file = page(fence(PIE) + TAIL);
+        var one = run("render", file, "--strict");
+        assertEquals(0, one.exitCode(), one.err());
+        assertEquals("", one.err());
+        assertEquals(baseline.out(), one.out());
+        for (boolean strict : List.of(false, true)) {
+            var result = strict ? run("render", file, "--all", "--strict") : run("render", file, "--all");
+            assertEquals(strict ? 1 : 0, result.exitCode(), result.err());
+            assertEquals("", result.out());
+            assertEquals(List.of("sirentide: fence 1 (line 1): rendered", warning(5)),
+                result.err().lines().toList());
+        }
+        Files.createDirectory(tmp.resolve("diagram-001.svg"));
+        var blocked = run("render", file, "--all", "--strict", "-o", tmp.toString());
+        assertEquals(2, blocked.exitCode());
+        assertTrue(blocked.err().contains("cannot write"), blocked.err());
+        assertEquals(warning(5), blocked.err().lines().toList().getLast());
+        var broken = run("render", page(fence(BAD) + TAIL), "--all");
+        assertEquals(1, broken.exitCode());
+        assertEquals(warning(4), broken.err().lines().toList().getLast());
+    }
+
+    @Test
+    void writeFailureOutranksLaterBrokenSourceOrStrictCaveat() throws Exception {
+        for (String second : List.of(BAD, CAVEAT)) {
+            String file = page(fence(FLOW) + fence(second));
+            boolean rejected = second.equals(CAVEAT);
+            Path writable = tmp.resolve(rejected ? "caveat" : "broken");
+            Path blocked = tmp.resolve(rejected ? "io-before-caveat" : "io-before-broken");
+            Path first = Files.createDirectories(blocked.resolve("diagram-001.svg"));
+            var normal = run("render", file, "--all", "--strict", "-o", writable.toString());
+            assertEquals(1, normal.exitCode(), normal.err());
+            assertTrue(Files.isRegularFile(writable.resolve("diagram-001.svg")));
+            var result = run("render", file, "--all", "--strict", "--source-hash", "-o", blocked.toString());
+            assertEquals(2, result.exitCode(), result.err());
+            List<String> lines = result.err().lines().toList();
+            String prefix = "sirentide: fence 2 (line 5): ";
+            assertEquals("sirentide: fence 1 (line 1): " + digest(FLOW), lines.get(0));
+            assertEquals("sirentide: fence 1 (line 1): cannot write '" + first + "': is a directory", lines.get(1));
+            assertEquals(prefix + digest(second), lines.get(2));
+            assertTrue(lines.get(3).startsWith(prefix +
+                (rejected ? "rendered, with caveats" : "diagram did not render")), result.err());
+            assertFalse(lines.contains(prefix + "rendered"));
+            assertTrue(Files.isDirectory(first));
+            Path output = blocked.resolve("diagram-002.svg");
+            if (rejected) {
+                assertEquals(-1L, Files.mismatch(writable.resolve("diagram-002.svg"), output));
+                assertTrue(lines.get(3).contains("line 3: mystyle A"));
+            } else {
+                assertFalse(Files.exists(output));
+                assertFalse(Files.exists(writable.resolve("diagram-002.svg")));
+            }
+        }
+    }
+
+    @Test
+    void noHashBeforeAUsableInputAndOutputDirectory() throws Exception {
+        Path missing = tmp.resolve("missing.md");
+        var unreadable = run("render", missing.toString(), "--all", "--source-hash");
+        assertEquals(2, unreadable.exitCode());
+        assertTrue(unreadable.err().startsWith("sirentide: cannot read '" + missing + "'"));
+        assertFalse(unreadable.err().contains("sha256:"));
+
+        String file = page(fence(PIE) + TAIL);
+        for (String dir : List.of(" ", file)) {
+            var result = run("render", file, "--all", "--strict", "-o", dir, "--source-hash");
+            assertEquals(2, result.exitCode());
+            assertEquals("", result.out());
+            String reason = dir.isBlank() ? "--all needs a nonempty directory after -o"
+                : "cannot create output directory '" + dir + "':";
+            assertTrue(result.err().startsWith("sirentide: " + reason), result.err());
+            assertFalse(result.err().contains("sha256:"));
+            assertEquals(warning(5), result.err().lines().toList().getLast());
+        }
+        assertEquals(fence(PIE) + TAIL, Files.readString(Path.of(file)));
+    }
+
+    @Test
+    void aLostTailWarningAloneFailsTheCheck() throws Exception {
+        String file = page(fence(PIE) + TAIL);
+        var sink = new OutputStream() {
+            boolean firstLine;
+            boolean lost;
+            @Override public void write(int b) throws IOException {
+                if (firstLine) {
+                    lost = true;
+                    throw new IOException("only the first diagnostic fits");
+                }
+                if (b == '\n') firstLine = true;
+            }
+        };
+        try (var err = new PrintStream(sink, false, StandardCharsets.UTF_8);
+             var out = new PrintStream(OutputStream.nullOutputStream())) {
+            int code = Main.run(new String[]{"render", file, "--all"}, InputStream.nullInputStream(), out, err);
+            assertTrue(sink.firstLine);
+            assertTrue(sink.lost);
+            assertEquals(2, code);
+        }
+    }
+
+    @Test
+    void allWithoutStrictTypesetsValidMath() throws Exception {
+        String math = "flowchart TD\n    A[\"$\\sqrt{2}$\"] --> B[\"ratio $\\frac{a}{b}$\"]";
+        String file = page(fence(math));
+        var result = run("render", file, "--all", "--math", "--lattex", CliRun.LATTEX_JAR.toString(),
+            "-o", tmp.toString());
+        assertEquals(0, result.exitCode(), result.err());
+        assertEquals(List.of("sirentide: fence 1 (line 1): rendered"), result.err().lines().toList());
+        String actual = Files.readString(tmp.resolve("diagram-001.svg"));
+        assertEquals(Sirentide.render(math, new LatteXMathFragmentRenderer()), actual);
+        assertNotEquals(Sirentide.render(math), actual);
+    }
+
+    @Test
+    void quickstartSequenceReportsBothCaveatsAndStillDrawsTheSelfCall() throws Exception {
+        String sequence = """
+            sequence
+            participant Client
+            Client ->> Auth : login
+            opt remember me
+            Auth ->> Auth : mint refresh token
+            end
+            note over Cache : never mentioned in a message
+            Auth -->> Client : ok
+            """;
+        assertTrue(Files.readString(Path.of("QUICKSTART.md")).replace("\r\n", "\n")
+            .contains("```\n" + sequence + "```\n"));
+        String file = page(fence(sequence.stripTrailing()));
+        var normal = run("render", file);
+        var strict = run("render", file, "--strict");
+        assertEquals(0, normal.exitCode(), normal.err());
+        assertEquals(1, strict.exitCode(), strict.err());
+        assertEquals(normal.out(), strict.out());
+        assertTrue(normal.out().contains("Client to Auth: login; Auth to Auth: mint refresh token;"
+            + " Auth to Client: ok (reply)"));
+        for (String err : List.of(normal.err(), strict.err())) {
+            assertTrue(err.contains("sequence input issue(s): 2"), err);
+            assertTrue(err.contains("line 4: opt remember me -- unsupported sequence frame opt"), err);
+            assertTrue(err.contains("line 7: note over Cache : never mentioned in a message"
+                + " -- a sequence note has invalid text, position or actors"), err);
+        }
+    }
+
+    @Test
+    void blankLinesRetainCrAndOnlyInteriorLfInTheDigest() throws Exception {
+        String file = page(fence("") + fence("\n") + fence("\r") + fence("\r\n\r"));
+        var result = run("render", file, "--all", "--source-hash");
+        assertEquals(0, result.exitCode(), result.err());
+        assertEquals(List.of("sirentide: fence 1 (line 1): " + digest(""),
+            "sirentide: fence 2 (line 4): " + digest("\n"),
+            "sirentide: fence 3 (line 8): " + digest("\r"),
+            "sirentide: fence 4 (line 11): " + digest("\r\n\r")),
+            result.err().lines().filter(line -> line.contains("sha256:")).toList());
     }
 
     @Test
@@ -126,14 +345,13 @@ class CliAllFencesTest {
             .getBytes(StandardCharsets.ISO_8859_1);
         Path file = Files.write(tmp.resolve("bytes.md"), page);
         var result = run("render", file.toString(), "--all", "--source-hash");
+        assertEquals(0, result.exitCode(), result.err());
         var expected = List.of(PIE, body, "", PIE + "\n");
         var openers = List.of(1, 6, 10, 12);
         int last = -1;
         for (int i = 0; i < expected.size(); i++) {
-            String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                .digest(expected.get(i).getBytes(StandardCharsets.ISO_8859_1)));
             String prefix = "sirentide: fence " + (i + 1) + " (line " + openers.get(i) + "): ";
-            int pos = result.err().indexOf(prefix + "source sha256:" + hash);
+            int pos = result.err().indexOf(prefix + digest(expected.get(i)));
             assertTrue(pos > last, result.err());
             last = pos;
         }
@@ -204,21 +422,30 @@ class CliAllFencesTest {
 
     @Test
     void interruptedReportOutranksSuccess() throws Exception {
-        checkInterruptedReport(PIE, 0, false);
+        checkInterruptedReport(PIE, 0, InterruptPoint.FIRST_WRITE);
     }
 
     @Test
     void interruptedReportOutranksStrictFailure() throws Exception {
-        checkInterruptedReport(CAVEAT, 1, false);
+        checkInterruptedReport(CAVEAT, 1, InterruptPoint.FIRST_WRITE);
     }
 
     @Test
     void interruptionDuringTheFinalFlushAlsoFailsTheCheck() throws Exception {
-        checkInterruptedReport(PIE, 0, true);
+        checkInterruptedReport(PIE, 0, InterruptPoint.FINAL_FLUSH);
     }
 
-    private void checkInterruptedReport(String body, int normalExit, boolean interruptOnFlush) throws Exception {
-        String[] args = {"render", page(fence(body)), "--all", "--strict"};
+    @Test
+    void interruptionWhileWritingOnlyTheTailWarningFailsTheCheck() throws Exception {
+        checkInterruptedReport(PIE, 1, InterruptPoint.TAIL_WARNING);
+    }
+
+    private enum InterruptPoint { FIRST_WRITE, TAIL_WARNING, FINAL_FLUSH }
+
+    private void checkInterruptedReport(String body, int normalExit, InterruptPoint point) throws Exception {
+        boolean tailOnly = point == InterruptPoint.TAIL_WARNING;
+        boolean interruptOnFlush = point == InterruptPoint.FINAL_FLUSH;
+        String[] args = {"render", page(fence(body) + (tailOnly ? TAIL : "")), "--all", "--strict"};
         var healthy = run(args);
         assertEquals(normalExit, healthy.exitCode(), healthy.err());
         assertFalse(healthy.err().isEmpty());
@@ -229,11 +456,15 @@ class CliAllFencesTest {
             var sink = new OutputStream() {
                 int attempts;
                 int accepted;
+                boolean firstLine;
 
                 @Override public void write(int b) throws IOException {
                     attempts++;
-                    if (!interruptOnFlush) throw new InterruptedIOException("lost diagnostic");
+                    if (!interruptOnFlush && (!tailOnly || firstLine)) {
+                        throw new InterruptedIOException("lost diagnostic");
+                    }
                     accepted++;
+                    if (b == '\n') firstLine = true;
                 }
 
                 @Override public void flush() {
@@ -244,7 +475,11 @@ class CliAllFencesTest {
                  var err = new PrintStream(sink, false, StandardCharsets.UTF_8)) {
                 int code = Main.run(args, InputStream.nullInputStream(), out, err);
                 assertTrue(sink.attempts > 0);
-                assertEquals(interruptOnFlush ? sink.attempts : 0, sink.accepted);
+                if (tailOnly) {
+                    assertTrue(sink.firstLine && sink.accepted < sink.attempts);
+                } else {
+                    assertEquals(interruptOnFlush ? sink.attempts : 0, sink.accepted);
+                }
                 assertTrue(Thread.currentThread().isInterrupted());
                 assertFalse(err.checkError());
                 assertEquals(2, code);
@@ -285,9 +520,11 @@ class CliAllFencesTest {
     void incompatibleRoutesFailBeforeLoadingBackendsOrWritingFiles() throws Exception {
         String page = page(fence(PIE));
         for (String source : List.of("-", "--batch")) {
-            var bad = run("render", source, "--all");
+            var bad = run("render", source, "--all", "--math", "--lattex", tmp.resolve("absent.jar").toString());
             assertEquals(2, bad.exitCode());
-            assertTrue(bad.err().contains("--all"), bad.err());
+            assertEquals("", bad.out());
+            assertEquals(List.of("sirentide: use render <file.md> --all without --batch, stdin or --png"),
+                bad.err().lines().toList());
         }
         for (String name : List.of("foo.png", "wrong.pdf")) {
             Path output = tmp.resolve(name);
