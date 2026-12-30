@@ -68,10 +68,14 @@ final class NumericAxis {
     /// for zero (never `-0`, never `0.000`). Never E-notation.
     static String format(long k, long mantissa, int exponent) {
         BigDecimal v = BigDecimal.valueOf(Math.multiplyExact(k, mantissa)).scaleByPowerOfTen(exponent);
-        if (v.signum() == 0) {
-            return "0";
-        }
-        return v.stripTrailingZeros().toPlainString();
+        return plain(v);
+    }
+
+    /// `v` in plain decimal digits, trailing zeros stripped, `0` for zero. Never E-notation. The one
+    /// plain-decimal form of the xychart labels: the numeric axes build `v` exactly from the step, the
+    /// category charts pass a double's own shortest digits ({@link BigDecimal#valueOf(double)}).
+    static String plain(BigDecimal v) {
+        return v.signum() == 0 ? "0" : v.stripTrailingZeros().toPlainString();
     }
 
     /// The domain `[lo, hi]` widened by `frac` of its span at each end, so an extreme point sits

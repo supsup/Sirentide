@@ -103,6 +103,41 @@ class RenderPngTest {
     }
 
     @Test
+    void pdfDestinationIsRefusedBeforeReplacingTheSvg() throws IOException {
+        Path svg = Files.writeString(tmp.resolve("out.svg"), "keep this SVG");
+        Path pdf = tmp.resolve("preview.PDF");
+        Captured c = run("render", md().toString(), "-o", svg.toString(),
+            "--png", pdf.toString(), "--brewshot", tmp.resolve("missing.jar").toString());
+
+        assertEquals(2, c.exitCode(), c.err());
+        assertEquals("keep this SVG", Files.readString(svg));
+        assertFalse(Files.exists(pdf));
+        assertTrue(c.err().contains("--png path must end in .png"), c.err());
+    }
+
+    @Test
+    void invalidPngSuffixOnStdinIsRefusedBeforeEmittingAnSvg() throws IOException {
+        for (String name : new String[] {"shot.jpg", "shot.JpEg", "shot", "shot.png.tmp", "dir.png/shot"}) {
+            Captured c = runWithStdin(RAW_DSL, "render", "-", "--strict",
+                "--brewshot", tmp.resolve("missing.jar").toString(), "--png", tmp.resolve(name).toString());
+
+            assertEquals(2, c.exitCode(), name);
+            assertTrue(c.out().isEmpty(), name);
+            assertTrue(c.err().contains("--png path must end in .png"), c.err());
+        }
+    }
+
+    @Test
+    void mixedCasePngSuffixReachesBrewShotAfterRendering() throws IOException {
+        Captured c = runWithStdin(RAW_DSL, "render", "-", "--png", tmp.resolve("shot.PnG").toString(),
+            "--brewshot", tmp.resolve("missing.jar").toString());
+
+        assertEquals(2, c.exitCode(), c.err());
+        assertTrue(c.out().contains("<svg"), c.err());
+        assertTrue(c.err().contains("BrewShot jar not readable"), c.err());
+    }
+
+    @Test
     void anUnreadableBrewshotJarIsRefusedByPath() throws IOException {
         Path svg = tmp.resolve("out.svg");
         Captured c = run("render", md().toString(), "-o", svg.toString(),
