@@ -6,7 +6,15 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
 
 ---
 
-## Unreleased
+## **0.6.0** — IN PROGRESS
+
+<!-- At release, use `## YYYY-MM-DD — Release **0.6.0**` with the publication date. Remove this comment and the next paragraph. -->
+
+These changes are unreleased. Jars built from source carry version 0.6.0.
+The latest published version is 0.5.0.
+
+Entries are not in chronological order. Each date marks the first commit
+of that entry. On 2026-10-13 we filled in missing dates from the file history.
 
 - *2026-12-30.* **Find an unclosed final fence (plan 76915a68).**
   `sirentide render page.md --all` now reports the line where the incomplete
@@ -67,14 +75,6 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
   `render --png` now requires a path ending in `.png` (any case). This prevents BrewShot from
   selecting PDF or JPEG output by filename. A different suffix gives exit 2 before any SVG
   or screenshot is written.
-
-## **0.6.0** — IN PROGRESS
-
-Development after the immutable 0.5.0 release belongs to the 0.6.0 line. No
-new feature is claimed by this version boundary alone; reviewed entries will be
-added here as they land. Source-checkout jars now identify as 0.6.0 so they
-cannot be mistaken for the published 0.5.0 artifacts. Each entry carries the date its text was first
-committed (dates added 2026-10-13 from the file's history); the entries are not in date order.
 
 - *2026-12-01.* **Chart labels share the whole-value formatter (plan 87506dd5; d3d1d00b slice B).**
   `XyChartLayout.num` now uses `NumberFormat.wholeUpToLong` for whole values, removing its duplicate
