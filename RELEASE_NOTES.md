@@ -6,12 +6,7 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
 
 ---
 
-## **0.6.0** — IN PROGRESS
-
-<!-- At release, use `## YYYY-MM-DD — Release **0.6.0**` with the publication date. Remove this comment and the next paragraph. -->
-
-These changes are unreleased. Jars built from source carry version 0.6.0.
-The latest published version is 0.5.0.
+## 2026-12-31 — Release **0.6.0**
 
 Entries are not in chronological order. Each date marks the first commit
 of that entry. On 2026-10-13 we filled in missing dates from the file history.
