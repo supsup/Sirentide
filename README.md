@@ -242,13 +242,13 @@ An immutable release carries three jars — executable, sources, and Javadoc —
 sidecar for each. The executable jar's manifest binds `Implementation-Version` to the release
 number and `Sirentide-Source-Revision` to the exact lowercase 40-hex git commit used to build it.
 After downloading a release, verify the sidecars from the directory containing the artifacts
-(the example names 0.5.0; use the version you downloaded):
+(the example names 0.6.0; use the version you downloaded):
 
 ```sh
-shasum -a 256 -c sirentide-0.5.0.jar.sha256
-shasum -a 256 -c sirentide-0.5.0-sources.jar.sha256
-shasum -a 256 -c sirentide-0.5.0-javadoc.jar.sha256
-unzip -p sirentide-0.5.0.jar META-INF/MANIFEST.MF
+shasum -a 256 -c sirentide-0.6.0.jar.sha256
+shasum -a 256 -c sirentide-0.6.0-sources.jar.sha256
+shasum -a 256 -c sirentide-0.6.0-javadoc.jar.sha256
+unzip -p sirentide-0.6.0.jar META-INF/MANIFEST.MF
 ```
 
 For maintainers, `SIRENTIDE_REQUIRE_CHROME=1 ./gradlew releaseBuild` is the release-only gate. It
