@@ -4,12 +4,20 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import com.sirentide.api.MathFragment;
 import com.sirentide.api.MathFragmentRenderer;
 import com.sirentide.api.Sirentide;
 import com.sirentide.contract.SirentideContract;
 import com.sirentide.math.LatteXMathFragmentRenderer;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.junit.jupiter.api.Test;
@@ -46,10 +54,7 @@ class MathInAllLabelsRealRenderTest {
     @Test
     void sequenceMessageMathBakesThroughTheSeam() {
         String dsl = "sequence\n  Alice ->> Bob : cost $\\frac{a}{b}$\n  Bob -->> Alice : $O(n)$ time\n";
-        String svg = Sirentide.render(dsl, REAL);
-        assertFalse(svg.contains("width=\"0\" height=\"0\""), "not the inert shell: " + preview(svg));
-        assertTrue(svg.matches(MATHBOX_RE),
-            "a MathBox wraps the baked message math (did NOT degrade to text): " + preview(svg));
+        String svg = renderWithMathInPlace(dsl, "message", "\\frac{a}{b}", "O(n)");
         assertFalse(svg.contains("\\frac"), "the \\frac source is baked away, not passed through: " + preview(svg));
         // The fraction bar is an extra <rect> over the feature-off baseline (mutant witness).
         int rectsOff = barRects(Sirentide.render(dsl, null));
@@ -63,10 +68,7 @@ class MathInAllLabelsRealRenderTest {
     @Test
     void stateTransitionLabelMathBakesThroughTheSeam() {
         String dsl = "state\n  [*] --> Idle\n  Idle --> Done : takes $\\frac{n}{2}$\n";
-        String svg = Sirentide.render(dsl, REAL);
-        assertFalse(svg.contains("width=\"0\" height=\"0\""), "not the inert shell: " + preview(svg));
-        assertTrue(svg.matches(MATHBOX_RE),
-            "a MathBox wraps the baked transition-label math: " + preview(svg));
+        String svg = renderWithMathInPlace(dsl, "transition label", "\\frac{n}{2}");
         assertFalse(svg.contains("\\frac"), "the \\frac source is baked away: " + preview(svg));
         int rectsOff = barRects(Sirentide.render(dsl, null));
         int rectsOn = barRects(svg);
@@ -80,10 +82,7 @@ class MathInAllLabelsRealRenderTest {
     void quadrantPointLabelMathBakesThroughTheSeam() {
         String dsl = "quadrant\n  x-axis \"Low\" --> \"High\"\n  y-axis \"Low\" --> \"High\"\n"
             + "  \"cost $\\frac{a}{b}$\" : [0.6, 0.7]\n";
-        String svg = Sirentide.render(dsl, REAL);
-        assertFalse(svg.contains("width=\"0\" height=\"0\""), "not the inert shell: " + preview(svg));
-        assertTrue(svg.matches(MATHBOX_RE),
-            "a MathBox wraps the baked point-label math: " + preview(svg));
+        String svg = renderWithMathInPlace(dsl, "point label", "\\frac{a}{b}");
         assertFalse(svg.contains("\\frac"), "the \\frac source is baked away: " + preview(svg));
         int rectsOff = count(Sirentide.render(dsl, null), "<rect");
         int rectsOn = count(svg, "<rect");
@@ -114,10 +113,7 @@ class MathInAllLabelsRealRenderTest {
     }
 
     private void assertMathBox(String dsl, String where) {
-        String svg = Sirentide.render(dsl, REAL);
-        assertFalse(svg.contains("width=\"0\" height=\"0\""), where + ": not the inert shell: " + preview(svg));
-        assertTrue(svg.matches(MATHBOX_RE),
-            where + ": a MathBox wraps the baked label math (reaches the seam): " + preview(svg));
+        String svg = renderWithMathInPlace(dsl, where, "E=mc^2");
         assertFalse(svg.contains("E=mc^2"),
             where + ": the E=mc^2 source is baked away, not passed through: " + preview(svg));
     }
@@ -153,6 +149,40 @@ class MathInAllLabelsRealRenderTest {
     }
 
     // -- helpers (mirror MathInLabelsRealRenderTest) ------------------------------
+
+    /// Renders {@code dsl} and proves for each formula that the drawing holds THIS formula, at a
+    /// place inside the drawing. MATHBOX_RE alone says only that some formula is somewhere; a label
+    /// with another label's formula, or one drawn outside the root, passed it.
+    private static String renderWithMathInPlace(String dsl, String where, String... formulas) {
+        Map<String, List<MathFragment>> made = new HashMap<>();
+        String svg = Sirentide.render(dsl, (latex, px) -> {
+            Optional<MathFragment> f = REAL.render(latex, px);
+            f.ifPresent(x -> made.computeIfAbsent(latex.strip(), k -> new ArrayList<>()).add(x));
+            return f;
+        });
+        RenderedRoot root = RenderedRoot.of(svg, where);
+        for (String formula : formulas) {
+            List<MathFragment> candidates = made.getOrDefault(formula, List.of());
+            assertFalse(candidates.isEmpty(),
+                where + ": the renderer was never asked for " + formula + ", only for " + made.keySet());
+            List<String> seen = new ArrayList<>();
+            boolean inPlace = false;
+            for (MathFragment f : candidates) {
+                Matcher m = Pattern.compile("<g fill=\"[^\"]+\" transform=\"translate\\((-?[0-9.]+) (-?[0-9.]+)\\)\">"
+                    + Pattern.quote(f.innerSvg() + "</g>")).matcher(svg);
+                while (m.find()) {
+                    double x = Double.parseDouble(m.group(1));
+                    double y = Double.parseDouble(m.group(2));
+                    seen.add(x + "," + y);
+                    inPlace |= x >= 0 && x + f.widthPx() <= root.width()
+                        && y - f.heightPx() >= 0 && y + f.depthPx() <= root.height();
+                }
+            }
+            assertTrue(inPlace, where + ": " + formula + " is not drawn inside the " + root.width() + " x "
+                + root.height() + " root; drawn at " + seen + ": " + preview(svg));
+        }
+        return svg;
+    }
 
     private void checkElement(Element el) {
         String tag = el.getTagName();

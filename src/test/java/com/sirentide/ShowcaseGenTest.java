@@ -437,9 +437,8 @@ class ShowcaseGenTest {
         StringBuilder body = new StringBuilder();
         for (Card c : CARDS) {
             String svg = c.math() ? Sirentide.render(c.dsl(), REAL) : Sirentide.render(c.dsl());
-            // Smoke check: real output, never the inert 0×0 degrade shell.
-            assertTrue(svg.contains("<svg") && !svg.contains("width=\"0\" height=\"0\""),
-                c.title() + ": expected a real render, got an inert/empty SVG");
+            // Real output: a root with a size and ink in it, never the inert 0×0 degrade shell.
+            RenderedRoot.of(svg, c.title());
             if (c.math()) {
                 // The moat proof: a MathBox actually baked (a translated fill group), not degraded
                 // to raw $...$ source text.
@@ -600,8 +599,7 @@ class ShowcaseGenTest {
         // The per-type demo pages.
         for (TypePage tp : TYPE_PAGES) {
             String svg = renderTypePage(tp);
-            assertTrue(svg.contains("<svg") && !svg.contains("width=\"0\" height=\"0\""),
-                tp.file() + ": expected a real render, got an inert/empty SVG");
+            RenderedRoot.of(svg, tp.file());
             if (tp.math()) {
                 assertTrue(svg.matches("(?s).*<g fill=\"[^\"]+\" transform=\"translate\\(.*"),
                     tp.file() + ": math did not bake through the real renderer");

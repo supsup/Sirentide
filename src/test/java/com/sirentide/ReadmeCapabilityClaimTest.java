@@ -11,6 +11,10 @@ import com.sirentide.parse.DslParser;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -127,8 +131,25 @@ class ReadmeCapabilityClaimTest {
                 "documented shape '" + shape[0] + "' must render AS that shape, not merely carry"
                     + " its label — from " + shape[1]);
         }
-        assertEquals(8, DOCUMENTED_SHAPES.length,
-            "the README says eight; if this list changes, the README changes with it");
+    }
+
+    /// The README's own sentence: the number word, then the names between the two dashes.
+    private static final Pattern SHAPE_SENTENCE = Pattern.compile(
+        "The flowchart carries \\*\\*(\\w+)\\*\\* of mermaid's node shapes — ([a-z, ]+) —");
+
+    @Test
+    void theReadmeNamesExactlyTheShapesThatRenderAndCountsThem() throws IOException {
+        // This was assertEquals(8, DOCUMENTED_SHAPES.length): a number in this file held against a
+        // list in this file. The README could name seven shapes, or nine, and it stayed green.
+        Matcher m = SHAPE_SENTENCE.matcher(readme());
+        assertTrue(m.find(), "the README's sentence about the node shapes was not found");
+        List<String> named = List.of(m.group(2).split(", "));
+        assertEquals(Arrays.stream(DOCUMENTED_SHAPES).map(s -> s[0]).toList(), named,
+            "the README names other shapes than those that are shown to render above");
+        List<String> words = List.of("zero", "one", "two", "three", "four", "five", "six", "seven",
+            "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen");
+        assertEquals(named.size(), words.indexOf(m.group(1)),
+            "the README's number word is not the number of shapes it names");
     }
 
     @Test

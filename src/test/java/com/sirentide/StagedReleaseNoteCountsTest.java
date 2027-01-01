@@ -2,6 +2,7 @@ package com.sirentide;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.sirentide.ir.Diagram;
 import java.io.IOException;
@@ -69,6 +70,25 @@ class StagedReleaseNoteCountsTest {
         return real;
     }
 
+    /// Every claim in {@code text} whose number is not {@code expected}.
+    private static List<String> wrongClaims(String text, int expected) {
+        List<String> wrong = new ArrayList<>();
+        for (Matcher m = TYPE_COUNT_CLAIM.matcher(text); m.find(); ) {
+            if (Integer.parseInt(m.group(1)) != expected) {
+                wrong.add(m.group(0));
+            }
+        }
+        return wrong;
+    }
+
+    @Test
+    void aWrongCountIsFoundAlsoWhileNoNoteIsStaged() {
+        // The reading itself runs in every build, so that it still works on the day a note is staged.
+        int real = realDiagramTypeCount();
+        String note = "Renders all " + real + " diagram types. Was " + (real + 2) + " diagram types.";
+        assertEquals(List.of((real + 2) + " diagram types"), wrongClaims(note, real));
+    }
+
     @Test
     void theSealedInventoryIsReadableAndPlausible() {
         // POSITIVE CONTROL ON THE INSTRUMENT. If getPermittedSubclasses() ever returns empty
@@ -84,20 +104,13 @@ class StagedReleaseNoteCountsTest {
 
     @Test
     void stagedReleaseNoteDiagramCountsMatchTheSealedInventory() throws IOException {
-        if (!Files.exists(STAGED_NOTE)) {
-            return; // already merged into RELEASE_NOTES; the guard has done its job.
-        }
+        // Between two releases there is no staged note. That is a SKIP with its reason in the report
+        // and no pass: a silent return here read as a checked note for as long as the file was gone.
+        assumeTrue(Files.exists(STAGED_NOTE), "no staged release note; its counts were NOT checked");
         String text = Files.readString(STAGED_NOTE, StandardCharsets.UTF_8);
         int expected = realDiagramTypeCount();
-        List<String> wrong = new ArrayList<>();
-        int claims = 0;
-        for (Matcher m = TYPE_COUNT_CLAIM.matcher(text); m.find(); ) {
-            claims++;
-            if (Integer.parseInt(m.group(1)) != expected) {
-                wrong.add(m.group(0));
-            }
-        }
-        assertTrue(claims > 0,
+        List<String> wrong = wrongClaims(text, expected);
+        assertTrue(TYPE_COUNT_CLAIM.matcher(text).find(),
             "no numeric \"N diagram types\" claim found in the staged note — either the claim was "
                 + "reworded (fine, but this guard is now inert and should be retired) or the file "
                 + "moved; an assertion over zero claims proves nothing");
