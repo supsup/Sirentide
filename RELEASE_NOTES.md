@@ -6,6 +6,18 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
 
 ---
 
+## Unreleased
+
+- *2027-01-01.* **More unsupported arrows are dropped and named instead of drawn (plan ede981c8).**
+  In a flowchart, edge text written without a space after the dashes (`A--yes-->B`, `A --yes--> B`,
+  `A==yes==>B`) used to draw a node named `A--yes`, and the dotted forms `P -.Q.- R`, `P-. Q .- R`
+  and `C -..- D` a node named after the whole line. In a state diagram, `A <--> B`, `A ---> B`,
+  `A ----> B` and `A -->> B` drew states such as `A <` and `> B`. Each such line is now dropped and
+  named in a caveat, and `--strict` exits `1`. For edge text write `A -->|yes| B`.
+  A node name may still hold a dash pair, but then it needs a space before the arrow:
+  `A--B --> D` is unchanged, while `A--B-->D` and `run --fast --> D` used to draw and no longer do.
+  A bracketed label keeps such a name: `n1[run --fast] --> D`.
+
 ## 2026-12-31 — Release **0.6.0**
 
 Entries are not in chronological order. Each date marks the first commit

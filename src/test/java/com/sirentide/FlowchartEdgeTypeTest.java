@@ -178,6 +178,120 @@ class FlowchartEdgeTypeTest {
         }
     }
 
+    /// The line is dropped and named, and the nodes are exactly those of the line beside it. The set
+    /// of names is compared because a mis-named node leaves the count unchanged.
+    private static void assertLineDropped(String line) {
+        String source = "flowchart TD\nX --> Y\n" + line + "\n";
+        assertEquals(List.of("X", "Y"), nodeIds(source), line);
+        var census = DslParser.flowchartBodyCensus(source);
+        assertEquals(1, census.droppedTotal(), line);
+        assertEquals(3, census.dropped().get(0).line(), line);
+        assertEquals(line, census.dropped().get(0).text());
+        var diagnostics = Sirentide.renderWithDiagnostics(source).diagnostics();
+        assertTrue(diagnostics.detail().contains("line 3: " + line), diagnostics.detail());
+    }
+
+    private static void assertNames(String line, String... ids) {
+        String source = "flowchart TD\n" + line + "\n";
+        assertEquals(List.of(ids), nodeIds(source), line);
+        assertEquals(ids.length - 1, parse(source).edges().size(), line);
+        assertEquals(0, DslParser.flowchartBodyCensus(source).droppedTotal(), line);
+    }
+
+    private static List<String> nodeIds(String source) {
+        return parse(source).nodes().stream().map(node -> node.id()).toList();
+    }
+
+    @Test
+    void tightSolidEdgeTextIsDroppedAndNamed() {
+        assertLineDropped("A--yes-->B");
+    }
+
+    @Test
+    void solidEdgeTextAfterASpaceIsDroppedAndNamed() {
+        assertLineDropped("A --yes--> B");
+    }
+
+    @Test
+    void solidEdgeTextWithASpaceOnlyBeforeThePairIsDroppedAndNamed() {
+        assertLineDropped("A --yes --> B");
+    }
+
+    @Test
+    void tightThickEdgeTextIsDroppedAndNamed() {
+        assertLineDropped("A==yes==>B");
+    }
+
+    @Test
+    void tightDottedEdgeTextBeforeAFullOperatorIsDroppedAndNamed() {
+        assertLineDropped("A-.yes-.->B");
+    }
+
+    @Test
+    void tightEdgeTextOnALaterHopIsDroppedAndNamed() {
+        assertLineDropped("A --> B--yes-->C");
+    }
+
+    @Test
+    void tightQuotedEdgeTextIsDroppedAndNamed() {
+        assertLineDropped("A--\"yes\"-->B");
+    }
+
+    @Test
+    void aDashPairNameTouchingTheOperatorReadsAsEdgeText() {
+        // The same shape as A--yes-->B. With a space before the operator it is a name.
+        assertLineDropped("A--B-->D");
+        assertNames("A--B --> D", "A--B", "D");
+    }
+
+    @Test
+    void spacedDashPairInAPhraseIsDroppedAndNamed() {
+        assertLineDropped("phase 1 -- draft --> D");
+    }
+
+    @Test
+    void dottedOpenLinkWithTightTextIsDroppedAndNamed() {
+        assertLineDropped("P -.Q.- R");
+    }
+
+    @Test
+    void dottedOpenLinkWithAttachedOpenerIsDroppedAndNamed() {
+        assertLineDropped("P-. Q .- R");
+    }
+
+    @Test
+    void dottedOpenLinkWithTwoDotsIsDroppedAndNamed() {
+        assertLineDropped("C -..- D");
+    }
+
+    @Test
+    void namesAndLabelsHoldingAPairAreKept() {
+        assertNames("A--B", "A--B");
+        assertNames("x==y ==> D", "x==y", "D");
+        assertNames("C --> A--B", "C", "A--B");
+        // The pair is not the one that opens the edge beside it.
+        assertNames("x==y-->D", "x==y", "D");
+        assertNames("A--B[Label]-->D", "A--B", "D");
+        assertNames("\"x--y\"-->D", "\"x--y\"", "D");
+        assertNames("A-.B", "A-.B");
+        assertNames("X -.. Y", "X -.. Y");
+        assertNames("\"p-.q.-r\" --> D", "\"p-.q.-r\"", "D");
+        String bracketed = "A[\"x -- y\"] --> B";
+        assertNames(bracketed, "A", "B");
+        assertEquals("\"x -- y\"", parse("flowchart TD\n" + bracketed + "\n").nodes().get(0).label());
+        assertNames("A[\"x--y\"]-->B", "A", "B");
+        assertNames("A[p -.q.- r] --> B", "A", "B");
+        assertNames("A -->|x--y| B-->C", "A", "B", "C");
+    }
+
+    @Test
+    void operatorsWithoutSpacesStillConnectTheirNodes() {
+        for (String operator : List.of("-->", "---", "-.->", "-.-", "==>", "===")) {
+            assertNames("A" + operator + "B", "A", "B");
+            assertNames("A " + operator + " B" + operator + "C", "A", "B", "C");
+        }
+    }
+
     @Test
     void variantWithUnterminatedLabelDropsWholeLine() {
         // A missing closing pipe on a variant operator drops the whole line (never half-drawn), the
