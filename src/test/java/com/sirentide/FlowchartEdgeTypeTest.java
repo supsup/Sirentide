@@ -10,6 +10,7 @@ import com.sirentide.ir.EdgeStyle;
 import com.sirentide.ir.FlowEdge;
 import com.sirentide.ir.Flowchart;
 import com.sirentide.parse.DslParser;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -181,20 +182,32 @@ class FlowchartEdgeTypeTest {
     /// The line is dropped and named, and the nodes are exactly those of the line beside it. The set
     /// of names is compared because a mis-named node leaves the count unchanged.
     private static void assertLineDropped(String line) {
+        assertLineDropped(line, "edge text between dashes");
+    }
+
+    private static void assertLineDropped(String line, String reason) {
         String source = "flowchart TD\nX --> Y\n" + line + "\n";
         assertEquals(List.of("X", "Y"), nodeIds(source), line);
         var census = DslParser.flowchartBodyCensus(source);
         assertEquals(1, census.droppedTotal(), line);
         assertEquals(3, census.dropped().get(0).line(), line);
         assertEquals(line, census.dropped().get(0).text());
+        assertTrue(census.dropped().get(0).reason().contains(reason),
+            line + ": " + census.dropped().get(0).reason());
         var diagnostics = Sirentide.renderWithDiagnostics(source).diagnostics();
         assertTrue(diagnostics.detail().contains("line 3: " + line), diagnostics.detail());
     }
 
+    /// The line draws exactly these nodes, with one edge from each to the next.
     private static void assertNames(String line, String... ids) {
         String source = "flowchart TD\n" + line + "\n";
         assertEquals(List.of(ids), nodeIds(source), line);
-        assertEquals(ids.length - 1, parse(source).edges().size(), line);
+        List<String> hops = new ArrayList<>();
+        for (int i = 1; i < ids.length; i++) {
+            hops.add(ids[i - 1] + " to " + ids[i]);
+        }
+        assertEquals(hops, parse(source).edges().stream()
+            .map(edge -> edge.from() + " to " + edge.to()).toList(), line);
         assertEquals(0, DslParser.flowchartBodyCensus(source).droppedTotal(), line);
     }
 
@@ -238,6 +251,43 @@ class FlowchartEdgeTypeTest {
     }
 
     @Test
+    void quotedEdgeTextWithASpaceBeforeTheOperatorIsDroppedAndNamed() {
+        assertLineDropped("A--\"yes\" --> B");
+    }
+
+    @Test
+    void edgeTextClosedByAnOpenLinkIsDroppedAndNamed() {
+        assertLineDropped("A--yes---B");
+        assertLineDropped("A -.yes-.- B");
+    }
+
+    @Test
+    void spacedEdgeTextIsNamedAsEdgeText() {
+        // Older rules drop these lines. The reason is what is checked here.
+        for (String line : List.of("A -- text --> B", "A-- text -->B", "A== text ==>B",
+                "A-. text .->B", "A --> B-- text -->C")) {
+            assertLineDropped(line);
+        }
+    }
+
+    @Test
+    void otherUnreadEndpointsKeepTheirReason() {
+        for (String line : List.of("A --o B", "A --> B;", "\"a -- b\" --> C",
+                "A[x] -- text --> B", "A --> B -- text")) {
+            assertLineDropped(line, "could not read");
+        }
+    }
+
+    @Test
+    void aNameHoldingBothDottedHalvesReadsAsADottedLink() {
+        // A choice: a longer run of dots is an edge in Mermaid. A bracketed label keeps the text.
+        assertLineDropped("1-...-9");
+        assertLineDropped("a-.b.-c");
+        assertLineDropped("1-...-9 --> D");
+        assertNames("n1[1-...-9] --> D", "n1", "D");
+    }
+
+    @Test
     void aDashPairNameTouchingTheOperatorReadsAsEdgeText() {
         // The same shape as A--yes-->B. With a space before the operator it is a name.
         assertLineDropped("A--B-->D");
@@ -246,6 +296,7 @@ class FlowchartEdgeTypeTest {
 
     @Test
     void spacedDashPairInAPhraseIsDroppedAndNamed() {
+        // An older rule, for a pair with a space on both sides, drops this line.
         assertLineDropped("phase 1 -- draft --> D");
     }
 

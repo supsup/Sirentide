@@ -1275,7 +1275,7 @@ public final class DslParser {
                 Endpoint node = parseEndpoint(line, false);
                 if (node == null) {
                     if (sink != null) {
-                        sink.drop(i, line, REASON_NODE, false);
+                        sink.drop(i, line, unreadReason(line, line, null, REASON_NODE), false);
                     }
                     continue;
                 }
@@ -1330,7 +1330,8 @@ public final class DslParser {
                 ? null : parseEndpoint(headText, true);
             if (head == null) {
                 if (sink != null) {
-                    sink.drop(i, line, REASON_ENDPOINT, false);
+                    sink.drop(i, line,
+                        unreadReason(headText, line, arrows.get(0), REASON_ENDPOINT), false);
                 }
                 continue;   // malformed head endpoint → drop the whole line
             }
@@ -1363,7 +1364,8 @@ public final class DslParser {
                     ? null : parseEndpoint(seg, beforeEdge);
                 if (ep == null) {
                     dropped = true;   // any malformed endpoint drops the whole line (never half-drawn)
-                    dropReason = REASON_ENDPOINT;
+                    dropReason = unreadReason(seg, line,
+                        beforeEdge ? arrows.get(k + 1) : null, REASON_ENDPOINT);
                     break;
                 }
                 hopLabels.add(label);
@@ -1643,6 +1645,10 @@ public final class DslParser {
     static final String REASON_ENDPOINT =
         "an endpoint the parser could not read (an unterminated `[`/`{`, a nested bracket, trailing "
             + "text after a closed label, or an empty endpoint)";
+    static final String REASON_EDGE_TEXT =
+        "edge text between dashes, equals signs or dots, or a dotted link longer than `-.-` or "
+            + "`-.->`, which this parser does not read (write an edge label as `A -->|text| B`, and a "
+            + "node name that holds such a run as a bracketed label, `n1[a -- b]`)";
     static final String REASON_EDGE_LABEL =
         "an edge label with no closing `|`";
     static final String REASON_NODE =
@@ -2591,7 +2597,9 @@ public final class DslParser {
 
     /// True when `id` holds a dotted link this parser does not read: `-.` and, after it, `.-`, with
     /// edge text between them (`P -.Q.- R`, `P-. Q .- R`) or only more dots (`C -..- D`). Both halves
-    /// are required, so `A-.B` and `X -.. Y` stay names. Quoted text is not searched.
+    /// are required, so `A-.B` and `X -.. Y` stay names. Spaces make no difference, so a name with both
+    /// halves in it (`1-...-9`, `a-.b.-c`) is a dotted link too, also on a line of its own: that is a
+    /// choice, made because a longer run of dots is an edge in Mermaid. Quoted text is not searched.
     private static boolean holdsDottedLink(String id) {
         String bare = QUOTED_TEXT.matcher(id).replaceAll("\"\"");
         int open = bare.indexOf("-.");
@@ -2604,14 +2612,15 @@ public final class DslParser {
     /// THE RULE. Only the pair that opens the same kind of edge as `closer` counts (`--`, `==` or
     /// `-.`), with text on both sides of it. A pair touching the text after it opens edge text when
     /// there is a space BEFORE THE PAIR (`A --yes--> B`, `A --yes --> B`) or no space BEFORE THE
-    /// OPERATOR (`A--yes-->B`). So a name holding a pair needs text tight on both sides of the pair
+    /// OPERATOR (`A--yes-->B`), or when that text starts with a quote (`A--"yes" --> B`), as a quote
+    /// there starts edge text in Mermaid. So a name holding a pair needs text tight on both sides of the pair
     /// and a space before the operator: `A--B --> D` is a name. `A--B-->D` has the shape of
     /// `A--yes-->B`, nothing in the line tells them apart, and both count as edge text. A pair with
     /// a space after it (`phase 1 -- draft --> D`) is refused by {@link #UNPARSED_EDGE} and
     /// {@link #ATTACHED_EDGE_TEXT}. Quoted text is not searched, and an endpoint with a bracketed
     /// label is not judged here: in `A--B[Label]-->D` the bracket already ends the id.
     private static boolean holdsEdgeText(String endpoint, String line, EdgeOp closer) {
-        if (endpoint.indexOf('[') >= 0 || endpoint.indexOf('{') >= 0 || endpoint.indexOf('(') >= 0) {
+        if (labelStart(endpoint) < endpoint.length()) {
             return false;
         }
         String pair = switch (closer.style()) {
@@ -2623,12 +2632,38 @@ public final class DslParser {
             && !Character.isWhitespace(line.charAt(closer.pos() - 1));
         String bare = QUOTED_TEXT.matcher(endpoint.strip()).replaceAll("\"\"");
         for (int at = bare.indexOf(pair, 1); at >= 0; at = bare.indexOf(pair, at + 1)) {
-            boolean touchesText = at + 2 < bare.length() && !Character.isWhitespace(bare.charAt(at + 2));
-            if (touchesText && (touchesOperator || Character.isWhitespace(bare.charAt(at - 1)))) {
+            if (at + 2 == bare.length() || Character.isWhitespace(bare.charAt(at + 2))) {
+                continue;
+            }
+            boolean afterSpace = Character.isWhitespace(bare.charAt(at - 1));
+            boolean quotedText = bare.charAt(at + 2) == '"';
+            if (touchesOperator || afterSpace || quotedText) {
                 return true;
             }
         }
         return false;
+    }
+
+    /// The offset of the first `[`, `{` or `(` in `endpoint`, or its length when it has none.
+    private static int labelStart(String endpoint) {
+        int at = 0;
+        while (at < endpoint.length() && "[{(".indexOf(endpoint.charAt(at)) < 0) {
+            at++;
+        }
+        return at;
+    }
+
+    /// The reason for an endpoint that was not read: {@link #REASON_EDGE_TEXT} when its id holds edge
+    /// text or a dotted link, else `otherwise`. `closer` is the operator after the endpoint, or null
+    /// when none follows. A dash pair inside quotes is not edge text, and edge text after a closed
+    /// label (`A[x] -- text --> B`) is reported as text after a closed label.
+    private static String unreadReason(String endpoint, String line, EdgeOp closer, String otherwise) {
+        String id = endpoint.substring(0, labelStart(endpoint)).strip();
+        String bare = QUOTED_TEXT.matcher(id).replaceAll("\"\"");
+        boolean edgeText = holdsDottedLink(id)
+            || (closer != null && (holdsEdgeText(endpoint, line, closer)
+                || ATTACHED_EDGE_TEXT.matcher(bare).find()));
+        return edgeText ? REASON_EDGE_TEXT : otherwise;
     }
 
     private static Endpoint parseEndpoint(String tok, boolean beforeEdge) {
@@ -3705,17 +3740,12 @@ public final class DslParser {
             String[] peeled = peelLabel(line);
             String edgesPart = peeled[0].strip();
             String tail = peeled[1] == null ? null : cap(peeled[1]);
-            // The only state arrow is `-->`. A longer or a two-headed one would leave its rest in a
-            // state name, so the line is dropped.
-            if (OVERLONG_STATE_ARROW.matcher(edgesPart).find()) {
-                stateLoss(sink, i, line, REASON_OPERATOR_RESIDUE, true);
-                continue;
-            }
-            if (TWO_HEADED_STATE_ARROW.matcher(edgesPart).find()) {
-                stateLoss(sink, i, line, REASON_BIDIRECTIONAL, true);
-                continue;
-            }
             List<Integer> arrows = topLevelArrows(edgesPart);
+            String unreadArrow = unreadStateArrowReason(edgesPart, arrows);
+            if (unreadArrow != null) {
+                stateLoss(sink, i, line, unreadArrow, true);
+                continue;
+            }
             if (arrows.isEmpty()) {
                 String[] statement = splitKeyword(edgesPart);
                 if (isReservedDirectiveLine(splitKeyword(line))
@@ -3876,10 +3906,29 @@ public final class DslParser {
         }
     }
 
-    private static final Pattern OVERLONG_STATE_ARROW = Pattern.compile("--->|-->>");
-
     // Whitespace after `<` is allowed for, as in the flowchart guard.
     private static final Pattern TWO_HEADED_STATE_ARROW = Pattern.compile("<\\s*-->");
+
+    /// The reason a state line holds an arrow other than `-->`, or null. Read past, `A ---> B` would
+    /// become one state named after the whole line, and `A <--> B` and `A -->> B` would leave the rest
+    /// of the arrow in a state name (`A <`, `> B`).
+    ///
+    /// QUOTED NAMES. `"a ---> b"` is a name the arrow scan leaves whole, so `--->` counts only outside
+    /// quotes. The scan does not know quotes, though, and it cuts at a `-->` inside them, so an arrow
+    /// it did find with one more `-` or `>` beside it, or a `<` before it, is refused there too.
+    private static String unreadStateArrowReason(String text, List<Integer> arrows) {
+        if (QUOTED_TEXT.matcher(text).replaceAll("\"\"").contains("--->")) {
+            return REASON_OPERATOR_RESIDUE;
+        }
+        for (int at : arrows) {
+            boolean dashBefore = at > 0 && text.charAt(at - 1) == '-';
+            boolean headAfter = at + 3 < text.length() && text.charAt(at + 3) == '>';
+            if (dashBefore || headAfter) {
+                return REASON_OPERATOR_RESIDUE;
+            }
+        }
+        return TWO_HEADED_STATE_ARROW.matcher(text).find() ? REASON_BIDIRECTIONAL : null;
+    }
 
     private static boolean isStateEndpoint(String id) {
         return id.equals(STATE_TOKEN) || (!id.isEmpty() && !hasUnparsedGraphSyntax(id)

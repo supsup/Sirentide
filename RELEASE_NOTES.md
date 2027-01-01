@@ -9,14 +9,18 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
 ## Unreleased
 
 - *2027-01-01.* **More unsupported arrows are dropped and named instead of drawn (plan ede981c8).**
-  In a flowchart, edge text written without a space after the dashes (`A--yes-->B`, `A --yes--> B`,
-  `A==yes==>B`) used to draw a node named `A--yes`, and the dotted forms `P -.Q.- R`, `P-. Q .- R`
-  and `C -..- D` a node named after the whole line. In a state diagram, `A <--> B`, `A ---> B`,
-  `A ----> B` and `A -->> B` drew states such as `A <` and `> B`. Each such line is now dropped and
-  named in a caveat, and `--strict` exits `1`. For edge text write `A -->|yes| B`.
-  A node name may still hold a dash pair, but then it needs a space before the arrow:
-  `A--B --> D` is unchanged, while `A--B-->D` and `run --fast --> D` used to draw and no longer do.
-  A bracketed label keeps such a name: `n1[run --fast] --> D`.
+  In a flowchart, edge text written without a space after the dashes or equals signs (`A--yes-->B`,
+  `A --yes--> B`, `A==yes==>B`) used to draw a node named `A--yes`, `A --yes` or `A==yes`, and the
+  dotted forms `P -.Q.- R`, `P-. Q .- R` and `C -..- D` a node named after the whole line. In a state
+  diagram, `A <--> B` and `A -->> B` drew states named `A <` and `> B`, and `A ---> B` and
+  `A ----> B` one state named after the whole line. Each such line is now dropped and named in a
+  caveat, and `--strict` exits `1`. The caveat for edge text, also for the spaced `A -- yes --> B`
+  that was already dropped, now says what to write: `A -->|yes| B`.
+  Some node names are dropped with them. A name that holds `--` or `==` needs a space before an arrow
+  of the same kind: `A--B --> D` and `a==b ==> C` are unchanged, while `A--B-->D`, `a==b==>C` and
+  `run --fast --> D` used to draw and no longer do. A name that holds `-.` and later `.-`, such as
+  `1-...-9` or `a-.b.-c`, is read as a dotted link, also on a line of its own. A bracketed label keeps
+  such a name: `n1[run --fast] --> D`, `n2[1-...-9]`.
 
 ## 2026-12-31 — Release **0.6.0**
 
