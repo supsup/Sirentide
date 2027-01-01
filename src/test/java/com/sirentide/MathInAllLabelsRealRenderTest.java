@@ -151,8 +151,9 @@ class MathInAllLabelsRealRenderTest {
     // -- helpers (mirror MathInLabelsRealRenderTest) ------------------------------
 
     /// Renders {@code dsl} and proves for each formula that the drawing holds THIS formula, at a
-    /// place inside the drawing. MATHBOX_RE alone says only that some formula is somewhere; a label
-    /// with another label's formula, or one drawn outside the root, passed it.
+    /// place inside the drawing, each lower than the one named before it. MATHBOX_RE alone says only
+    /// that some formula is somewhere; a formula that is missing beside another one, or drawn outside
+    /// the root, passed it. WHERE inside the root a single formula stands is not checked here.
     private static String renderWithMathInPlace(String dsl, String where, String... formulas) {
         Map<String, List<MathFragment>> made = new HashMap<>();
         String svg = Sirentide.render(dsl, (latex, px) -> {
@@ -161,12 +162,13 @@ class MathInAllLabelsRealRenderTest {
             return f;
         });
         RenderedRoot root = RenderedRoot.of(svg, where);
+        double above = -1;
         for (String formula : formulas) {
             List<MathFragment> candidates = made.getOrDefault(formula, List.of());
             assertFalse(candidates.isEmpty(),
                 where + ": the renderer was never asked for " + formula + ", only for " + made.keySet());
             List<String> seen = new ArrayList<>();
-            boolean inPlace = false;
+            double placedAt = -1;
             for (MathFragment f : candidates) {
                 Matcher m = Pattern.compile("<g fill=\"[^\"]+\" transform=\"translate\\((-?[0-9.]+) (-?[0-9.]+)\\)\">"
                     + Pattern.quote(f.innerSvg() + "</g>")).matcher(svg);
@@ -174,12 +176,17 @@ class MathInAllLabelsRealRenderTest {
                     double x = Double.parseDouble(m.group(1));
                     double y = Double.parseDouble(m.group(2));
                     seen.add(x + "," + y);
-                    inPlace |= x >= 0 && x + f.widthPx() <= root.width()
-                        && y - f.heightPx() >= 0 && y + f.depthPx() <= root.height();
+                    if (x >= 0 && x + f.widthPx() <= root.width()
+                            && y - f.heightPx() >= 0 && y + f.depthPx() <= root.height()) {
+                        placedAt = y;
+                    }
                 }
             }
-            assertTrue(inPlace, where + ": " + formula + " is not drawn inside the " + root.width() + " x "
+            assertTrue(placedAt >= 0, where + ": " + formula + " is not drawn inside the " + root.width() + " x "
                 + root.height() + " root; drawn at " + seen + ": " + preview(svg));
+            assertTrue(placedAt > above, where + ": " + formula + " stands at " + placedAt
+                + ", not below the formula before it at " + above);
+            above = placedAt;
         }
         return svg;
     }
