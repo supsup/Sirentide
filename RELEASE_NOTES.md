@@ -16,11 +16,14 @@ dependencies, safe to drop straight into a web page, no runtime JavaScript. New 
   `A ----> B` one state named after the whole line. Each such line is now dropped and named in a
   caveat, and `--strict` exits `1`. The caveat for edge text, also for the spaced `A -- yes --> B`
   that was already dropped, now says what to write: `A -->|yes| B`.
-  Some node names are dropped with them. A name that holds `--` or `==` needs a space before an arrow
-  of the same kind: `A--B --> D` and `a==b ==> C` are unchanged, while `A--B-->D`, `a==b==>C` and
+  A quote right after the dashes is edge text too, whatever the spaces: `A--"yes" --> B`.
+  Some node names are dropped with them. A name that holds `--`, `==` or `-.` keeps working before an
+  arrow of the same kind only when there is no space before the pair and there is one before the
+  arrow: `A--B --> D` and `a==b ==> C` are unchanged, while `A--B-->D`, `a==b==>C`, `a-.b-.->C` and
   `run --fast --> D` used to draw and no longer do. A name that holds `-.` and later `.-`, such as
   `1-...-9` or `a-.b.-c`, is read as a dotted link, also on a line of its own. A bracketed label keeps
-  such a name: `n1[run --fast] --> D`, `n2[1-...-9]`.
+  such a name: `n1[run --fast] --> D`, `n2[1-...-9]`. In a state diagram a quoted name that holds
+  `<-->` or `-->>` was cut into two wrong states and is now dropped; `"a ---> b"` is unchanged.
 
 ## 2026-12-31 — Release **0.6.0**
 

@@ -1647,7 +1647,8 @@ public final class DslParser {
             + "text after a closed label, or an empty endpoint)";
     static final String REASON_EDGE_TEXT =
         "edge text between dashes, equals signs or dots, or a dotted link longer than `-.-` or "
-            + "`-.->`, which this parser does not read (write an edge label as `A -->|text| B`, and a "
+            + "`-.->`, which this parser does not read (write an edge label as `A -->|text| B`, "
+            + "with the arrow that you want, and a "
             + "node name that holds such a run as a bracketed label, `n1[a -- b]`)";
     static final String REASON_EDGE_LABEL =
         "an edge label with no closing `|`";
