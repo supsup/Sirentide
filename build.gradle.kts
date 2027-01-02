@@ -115,7 +115,7 @@ tasks.test {
     // single test runs. That matters more than an ordinary bug because deleting this file is
     // the PLANNED happy path: it merges into RELEASE_NOTES and leaves this name, at which
     // point the guard is supposed to retire itself, and StagedReleaseNoteCountsTest already
-    // handles that with a Files.exists early return. The Gradle half failed FIRST, so that
+    // handles that with a Files.exists check. The Gradle half failed FIRST, so that
     // graceful path was unreachable and whoever merged the note would get a red build naming
     // a file they had just legitimately deleted. A FileCollection tolerates absent entries.
     // (Fixpoint, sirentide/868; reproduced here before fixing.)

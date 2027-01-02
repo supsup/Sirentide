@@ -69,6 +69,28 @@ class StagedReleaseNoteCountsTest {
         return real;
     }
 
+    /// Every claim in {@code text} whose number is not {@code expected}.
+    private static List<String> wrongClaims(String text, int expected) {
+        List<String> wrong = new ArrayList<>();
+        for (Matcher m = TYPE_COUNT_CLAIM.matcher(text); m.find(); ) {
+            if (Integer.parseInt(m.group(1)) != expected) {
+                wrong.add(m.group(0));
+            }
+        }
+        return wrong;
+    }
+
+    @Test
+    void theReadingFindsAWrongCountAndTheStagedNoteIfThereIsOneHasNone() throws IOException {
+        // Between two releases no note is staged, and a test that only returned then was green for
+        // having read nothing. The reading is proven first, in every build, on a text of its own. A
+        // skip would say it louder, but the build with SIRENTIDE_REQUIRE_CHROME fails on any skip.
+        int real = realDiagramTypeCount();
+        String note = "Renders all " + real + " diagram types. Was " + (real + 2) + " diagram types.";
+        assertEquals(List.of((real + 2) + " diagram types"), wrongClaims(note, real));
+        checkTheStagedNote();
+    }
+
     @Test
     void theSealedInventoryIsReadableAndPlausible() {
         // POSITIVE CONTROL ON THE INSTRUMENT. If getPermittedSubclasses() ever returns empty
@@ -82,22 +104,14 @@ class StagedReleaseNoteCountsTest {
             "exactly one permitted subtype (Empty) must be excluded as the degenerate shell");
     }
 
-    @Test
-    void stagedReleaseNoteDiagramCountsMatchTheSealedInventory() throws IOException {
+    private static void checkTheStagedNote() throws IOException {
         if (!Files.exists(STAGED_NOTE)) {
-            return; // already merged into RELEASE_NOTES; the guard has done its job.
+            return; // no note is staged, as between two releases; what this run proves stands above.
         }
         String text = Files.readString(STAGED_NOTE, StandardCharsets.UTF_8);
         int expected = realDiagramTypeCount();
-        List<String> wrong = new ArrayList<>();
-        int claims = 0;
-        for (Matcher m = TYPE_COUNT_CLAIM.matcher(text); m.find(); ) {
-            claims++;
-            if (Integer.parseInt(m.group(1)) != expected) {
-                wrong.add(m.group(0));
-            }
-        }
-        assertTrue(claims > 0,
+        List<String> wrong = wrongClaims(text, expected);
+        assertTrue(TYPE_COUNT_CLAIM.matcher(text).find(),
             "no numeric \"N diagram types\" claim found in the staged note — either the claim was "
                 + "reworded (fine, but this guard is now inert and should be retired) or the file "
                 + "moved; an assertion over zero claims proves nothing");
