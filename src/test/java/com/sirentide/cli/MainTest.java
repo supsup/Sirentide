@@ -589,6 +589,34 @@ class MainTest {
     }
 
     @Test
+    void aWriteThatFailsAtTheLastStepLeavesTheDestinationByteIdenticalForEveryUser()
+        throws IOException {
+        // aFailedMinusOWriteLeavesAnExistingDestinationByteIdentical takes away a permission, which
+        // does not stop root, so in most containers it is skipped. This failure needs no permission.
+        Path dest = tmp.resolve("out.svg");
+        String sentinel = "<svg>the previous good artifact</svg>";
+        Files.writeString(dest, sentinel, StandardCharsets.UTF_8);
+        ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+        ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+        int code = Main.writeOutput("<svg>new render</svg>", dest.toString(),
+            new PrintStream(outBuf, true, StandardCharsets.UTF_8),
+            new PrintStream(errBuf, true, StandardCharsets.UTF_8),
+            (completedTmp, d) -> {
+                assertEquals("<svg>new render</svg>",
+                    Files.readString(completedTmp, StandardCharsets.UTF_8),
+                    "the new render is complete beside the destination before anything is replaced");
+                throw new IOException("no space left on device");
+            });
+        assertEquals(2, code);
+        String err = errBuf.toString(StandardCharsets.UTF_8);
+        assertTrue(err.contains("cannot write") && err.contains("no space left on device"),
+            "stderr: " + err);
+        assertEquals(sentinel, Files.readString(dest, StandardCharsets.UTF_8),
+            "a failed -o must leave the existing destination byte-identical");
+        assertNoTempLitter(tmp);
+    }
+
+    @Test
     void theProductionMoverAtomicallyReplacesAnExistingDestination() throws IOException {
         // Pins Main.ATOMIC_REPLACE itself (the seam's production value): a completed sibling
         // lands over an existing destination and the source entry is gone.

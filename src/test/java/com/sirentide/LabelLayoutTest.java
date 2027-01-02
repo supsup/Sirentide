@@ -103,9 +103,8 @@ class LabelLayoutTest {
         // The /docs collapse fix: a viewBox-only root collapses in the sanitizer, so width+height
         // must both be present on the root <svg> (alongside the viewBox).
         String svg = Sirentide.render("pie\n  \"A\" : 3\n  \"B\" : 7\n");
-        assertTrue(svg.matches("<svg[^>]*\\bwidth=\"[0-9.]+\"[^>]*>.*"), "root has a width attr");
-        assertTrue(svg.matches("<svg[^>]*\\bheight=\"[0-9.]+\"[^>]*>.*"), "root has a height attr");
-        assertTrue(svg.contains("viewBox="), "root still has the viewBox");
+        // Read as numbers: a width of 0 is an attribute too, and it is the collapse itself.
+        RenderedRoot.of(svg, "pie");
     }
 
     @Test
