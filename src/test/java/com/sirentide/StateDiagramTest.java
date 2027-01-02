@@ -96,6 +96,84 @@ class StateDiagramTest {
         }
     }
 
+    /// The line is dropped and named, and the states are exactly those of the line beside it. The
+    /// set of names is compared because a mis-named state can leave the count unchanged.
+    private static void assertLineDropped(String line, String reason) {
+        String source = "state\nX --> Y\n" + line + "\n";
+        assertEquals(List.of("X", "Y"), nodes(parse(source)).stream().map(FlowNode::id).toList(), line);
+        var losses = DslParser.graphStatementLosses(source);
+        assertEquals(1, losses.total(), line);
+        assertEquals(3, losses.sample().get(0).line(), line);
+        assertEquals(line, losses.sample().get(0).text());
+        assertTrue(losses.sample().get(0).reason().contains(reason), losses.sample().get(0).reason());
+        var diagnostics = Sirentide.renderWithDiagnostics(source).diagnostics();
+        assertTrue(diagnostics.detail().contains("line 3: " + line), diagnostics.detail());
+    }
+
+    @Test
+    void twoHeadedArrowIsDroppedAndNamed() {
+        assertLineDropped("A <--> B", "a bidirectional arrow");
+    }
+
+    @Test
+    void threeDashArrowIsDroppedAndNamed() {
+        assertLineDropped("A ---> B", "an edge operator longer than");
+    }
+
+    @Test
+    void fourDashArrowIsDroppedAndNamed() {
+        assertLineDropped("A ----> B", "an edge operator longer than");
+    }
+
+    @Test
+    void doubleHeadedReplyArrowIsDroppedAndNamed() {
+        assertLineDropped("A -->> B", "an edge operator longer than");
+    }
+
+    @Test
+    void oneLongArrowInAChainDropsTheWholeLine() {
+        assertLineDropped("A --> B ---> C", "an edge operator longer than");
+    }
+
+    @Test
+    void aQuotedNameHoldingALongArrowIsKept() {
+        String name = "\"a ---> b\"";
+        assertStates(name, List.of(name), List.of());
+        assertStates(name + " --> C", List.of(name, "C"), List.of(name + " to C"));
+        assertStates("C --> " + name, List.of("C", name), List.of("C to " + name));
+        assertStates(name + " : text", List.of(name), List.of());
+    }
+
+    private static void assertStates(String line, List<String> ids, List<String> hops) {
+        String source = "state\n" + line + "\n";
+        StateDiagram sd = parse(source);
+        assertEquals(ids, nodes(sd).stream().map(FlowNode::id).toList(), line);
+        assertEquals(hops, sd.graph().edges().stream()
+            .map(edge -> edge.from() + " to " + edge.to()).toList(), line);
+        assertEquals(0, DslParser.graphStatementLosses(source).total(), line);
+    }
+
+    @Test
+    void aQuotedNameTheArrowScanWouldCutIsDroppedAndNamed() {
+        assertLineDropped("\"r <--> s\" --> C", "a bidirectional arrow");
+        assertLineDropped("\"r -->> s\" --> C", "an edge operator longer than");
+        // Five dashes are read as `---` and then `-->`.
+        assertLineDropped("\"r -----> s\" --> C", "an edge operator longer than");
+    }
+
+    @Test
+    void plainArrowsAndArrowsInLabelsAreUnchanged() {
+        String source = "state\nA-->B\nB --> C : x ---> y <--> z -->> w\nC : p ---> q\n"
+            + "state \"r <--> s\" as D\nE--F\n";
+        StateDiagram sd = parse(source);
+        assertEquals(List.of("A", "B", "C", "D", "E--F"),
+            nodes(sd).stream().map(FlowNode::id).toList());
+        assertEquals(List.of("A->B", "B->C"),
+            sd.graph().edges().stream().map(edge -> edge.from() + "->" + edge.to()).toList());
+        assertEquals("x ---> y <--> z -->> w", sd.graph().edges().get(1).label());
+        assertEquals(0, DslParser.graphStatementLosses(source).total());
+    }
+
     @Test
     void parsesStatesTransitionsAndPseudostates() {
         StateDiagram sd = parse(LIFECYCLE);
